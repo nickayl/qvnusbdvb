@@ -162,6 +162,13 @@ qvn_tuner_read(struct qvn_tuner *tuner, uint8_t *data, size_t capacity, size_t *
 void
 qvn_tuner_stop(struct qvn_tuner *tuner)
 {
+	char unread[188 * 32];
+	ssize_t count;
+
 	/* Stopping an idle demux is not an error worth reporting. */
 	qvn_control(tuner->demux, DMX_STOP, NULL);
+	/* dvb-core keeps what was not read, which would reach the reader of the next multiplex. */
+	do
+		count = linux_read(tuner->dvr, QVN_FILE_FLAGS, unread, sizeof(unread));
+	while (count > 0 || count == -EOVERFLOW);
 }

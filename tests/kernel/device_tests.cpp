@@ -193,12 +193,14 @@ void tunes_locks_and_streams()
     const Continuity first = stream(**tuner, 10'000);
     check(first.packets >= 10'000 && first.broken == 0, "ten thousand packets in order");
 
+    // Packets are left unread, as when a client stops or changes channel between two reads.
+    std::this_thread::sleep_for(100ms);
     (*tuner)->stop();
     std::vector<std::uint8_t> buffer(188 * 348);
-    while ((*tuner)->read(buffer).value_or(qvn::bridge::TunerData{}).length != 0) {
-    }
+    const auto left = (*tuner)->read(buffer).value_or(qvn::bridge::TunerData{.length = 1});
+    check(left.length == 0, "nothing of the stopped multiplex, got " + std::to_string(left.length) + " bytes");
     std::this_thread::sleep_for(100ms);
-    check((*tuner)->read(buffer).value_or(qvn::bridge::TunerData{}).length == 0, "nothing after a stop");
+    check((*tuner)->read(buffer).value_or(qvn::bridge::TunerData{.length = 1}).length == 0, "nothing after a stop");
 
     check((*tuner)->tune({qvn::bridge::Delivery::dvbt2, 522'000'000, 8'000'000}).has_value(), "another channel");
     check(locks(**tuner), "a lock in DVB-T2");

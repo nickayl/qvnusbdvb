@@ -63,6 +63,9 @@ public:
 private:
     class Connection;
 
+    /// Why a stream connection was closed, as the control client is told.
+    enum class StreamEnd { client_left, unexpected_data, slow_consumer };
+
     Server(const Log& log, Tuner& tuner, ServerOptions options, int listener);
 
     void accept();
@@ -74,7 +77,7 @@ private:
     void pass_stream();
     void enter(State state);
     void drop_control(const char* reason);
-    void drop_stream(const char* reason);
+    void drop_stream(StreamEnd reason);
 
     const Log& _log;
     Tuner& _tuner;

@@ -304,10 +304,10 @@ void Server::run(const std::stop_token& stop)
         }
         if (_stream && ready(*_stream)) {
             if (!_stream->fill()) {
-                drop_stream("the client left");
+                drop_stream(StreamEnd::client_left);
             }
             else if (_stream->has_input()) {
-                drop_stream("data sent on the stream connection");
+                drop_stream(StreamEnd::unexpected_data);
             }
         }
         for (std::size_t index = 0; index < _opening.size(); ++index) {
@@ -330,7 +330,7 @@ void Server::run(const std::stop_token& stop)
             drop_control("the control client does not read");
         }
         if (_stream && !_stream->flush()) {
-            drop_stream("the client left");
+            drop_stream(StreamEnd::client_left);
         }
         std::erase_if(_opening, [](const std::unique_ptr<Connection>& connection) {
             if (!connection) {
@@ -445,7 +445,7 @@ void Server::handle_opening(Connection& connection, const std::string& line)
         }
     }
     else if (_stream->has_input()) {
-        drop_stream("data sent on the stream connection");
+        drop_stream(StreamEnd::unexpected_data);
     }
 }
 
@@ -600,13 +600,13 @@ void Server::pass_stream()
         }
         if (_stream && _stream->backlog() + data->length > _options.stream_backlog) {
             // The tuner goes on; only the client that cannot keep up is let go.
-            drop_stream("slow_consumer");
+            drop_stream(StreamEnd::slow_consumer);
         }
         if (_stream) {
             _stream->queue(std::span(buffer).first(data->length));
             _session->streamed += data->length;
             if (!_stream->flush()) {
-                drop_stream("the client left");
+                drop_stream(StreamEnd::client_left);
             }
         }
         else {
@@ -615,15 +615,23 @@ void Server::pass_stream()
     }
 }
 
-void Server::drop_stream(const char* reason)
+void Server::drop_stream(StreamEnd reason)
 {
     if (!_stream) {
         return;
     }
-    _log.write(LogLevel::info, "the stream connection is closed: {}", reason);
+    const char* const code = [reason] {
+        switch (reason) {
+        case StreamEnd::client_left: return "client_left";
+        case StreamEnd::unexpected_data: return "unexpected_data";
+        case StreamEnd::slow_consumer: return "slow_consumer";
+        }
+        std::unreachable();
+    }();
+    _log.write(LogLevel::info, "the stream connection is closed: {}", code);
     _stream.reset();
     if (_control) {
-        _control->send(Json{{"event", "stream.closed"}, {"reason", reason}});
+        _control->send(Json{{"event", "stream.closed"}, {"reason", code}});
     }
 }
 

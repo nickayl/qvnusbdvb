@@ -1,6 +1,6 @@
 name: CI
 
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 
 permissions:
   contents: read
@@ -49,6 +49,8 @@ jobs:
 
   macos:
     name: Drivers on macOS (address,undefined)
+    # By hand only while hosted macOS arm64 runners are often not assigned, which fails the whole run.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     timeout-minutes: 30
     steps:

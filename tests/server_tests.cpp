@@ -384,6 +384,30 @@ void slow_stream_client()
     check(next->read(50'000).size() == 50'000, "a new stream connection to receive");
 }
 
+/// A client matches these codes, so each way of losing a stream connection names its own.
+void stream_close_reasons()
+{
+    Running running;
+    const auto control = running.open("control");
+    const auto reason = [&] {
+        const auto closed = control->receive_until("event", "stream.closed");
+        return closed ? closed->value("reason", std::string()) : std::string("no event");
+    };
+    const auto talking = running.open("stream");
+    talking->send_text("anything\n");
+    const std::string first = reason();
+    check(first == "unexpected_data", "unexpected_data for a stream client that sends, got " + first);
+    check(talking->closed_by_server(), "and its connection to be closed");
+    auto leaving = running.open("stream");
+    leaving->close();
+    const std::string second = reason();
+    check(second == "client_left", "client_left for a stream client that leaves, got " + second);
+    BridgeClient hurried(running.folder.socket());
+    hurried.send_text("{\"protocol\":1,\"role\":\"stream\"}\nanything");
+    const std::string third = reason();
+    check(third == "unexpected_data", "unexpected_data for bytes sent with the opening, got " + third);
+}
+
 void client_that_leaves()
 {
     Running running;
@@ -468,6 +492,7 @@ int main(int argc, char* argv[])
         {"reading_that_fails", reading_that_fails},
         {"passing_and_lasting_status_faults", passing_and_lasting_status_faults},
         {"slow_stream_client", slow_stream_client},
+        {"stream_close_reasons", stream_close_reasons},
         {"client_that_leaves", client_that_leaves},
         {"silent_connections", silent_connections},
         {"socket_files", socket_files},

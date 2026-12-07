@@ -70,7 +70,8 @@ if(BUILD_TESTING)
     qvn_cases(server qvnusbdvb_server_tests
         openings refused_requests refused_tunes oversized_message tune_lock_and_stream no_signal_then_lock_then_loss
         tuner_that_does_not_start removal reading_that_fails
-        passing_and_lasting_status_faults slow_stream_client client_that_leaves silent_connections socket_files)
+        passing_and_lasting_status_faults slow_stream_client
+        stream_close_reasons client_that_leaves silent_connections socket_files)
 endif()
 
 if(NOT APPLE)

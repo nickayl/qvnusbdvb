@@ -96,6 +96,8 @@ int serve(const qvn::Log& log, const Options& options, const qvn::UsbDevice& dev
     sigaddset(&ending, SIGTERM);
     const std::jthread serving([&](const std::stop_token& stop) { (*server)->run(stop); });
     std::println("serving {} on {}", (*tuner)->name(), options.socket.string());
+    // Whoever started the process waits for this line, which a pipe would otherwise hold back.
+    std::fflush(stdout);
     int received = 0;
     sigwait(&ending, &received);
     log.write(qvn::LogLevel::info, "stopping on signal {}", received);

@@ -115,26 +115,11 @@ signal" in both cases, so the demodulator is also asked directly whether it runs
 
 ## The socket bridge
 
-`qvnusbdvb serve` listens on a Unix domain socket that only its owner can open. Messages are JSON
-objects, one per line, of at most 4096 bytes. Every decision is taken in the process; a client asks and
-reads.
+`qvnusbdvb serve` listens on a Unix domain socket that only its owner can open, with a control
+connection for JSON requests and events and a stream connection for the transport packets. The contract
+is in [the bridge protocol](bridge-protocol.md).
 
-| Step | Message |
-|---|---|
-| Opening, first line of each connection | `{"protocol":1,"role":"control"}` or `"stream"` |
-| Control requests | `info`, `status`, `stop`, and `tune` with `delivery_system` (`DVBT`, `DVBT2`), `frequency_hz`, `bandwidth_hz` |
-| Events on the control connection | `{"event":"state","state":...}` with `locked`, `tuning`, `no_signal`, `failed`, `removed`; `{"event":"stream.closed","reason":...}` |
-| Stream connection | one reply line, then transport packets |
-
-One control connection and one stream connection are served at a time. `no_signal` is said ten seconds
-after a tune without a lock; `failed` when the tuner does not start, or its status keeps failing for two
-seconds, or its stream cannot be read. A stream client
-that falls 4 MB behind is disconnected and the tuner goes on. A control client that leaves stops the
-tuner. Unknown fields, wrong types and values out of range are refused with the name of the field, and
-an oversized message ends the connection.
-
-After a removal the process answers `removed` until it is restarted: it does not yet watch for the
-device to return, although binding the returned device works.
+The process does not watch for a removed device to return, although binding the returned one works.
 
 ## What the tests run
 
@@ -142,7 +127,7 @@ device to return, although binding the returned device works.
 |---|---|---|
 | 16 transport | the common rules on the simulated device | short reads, time limits, stall, kill against resubmission, removal and return |
 | 4 firmware | the firmware folder | names with folders, empty, oversized and absent files |
-| 14 server | the socket protocol with a scripted tuner | malformed and oversized messages, second clients, slow and vanishing clients, socket files |
+| 15 server | the socket protocol with a scripted tuner | malformed and oversized messages, second clients, slow and vanishing clients, socket files |
 | 8 chip probe | `si2168` and `si2157` on a scripted I2C bus | silent, failing, unknown and absent chips |
 | 15 bridge | `em28xx` register, I2C and URB code | streaming, stall, removal, blocking calls under a lock, firmware sound, damaged, missing, truncated |
 | 9 device | probe to socket on a simulated soloHD | refused descriptors, lock, DVB-T and T2, stop, no signal, no firmware, removal and rebinding, isochronous |
@@ -174,6 +159,9 @@ Plug it into a Linux machine and keep the whole output of each command.
 | `dvbv5-scan` on a local channel list | whether it locks, in which delivery system, and the time it takes |
 
 ## Build notes
+
+CI runs the portable part on Linux at every push. The macOS job, which builds the drivers, is started by
+hand from the Actions page (`gh workflow run CI`).
 
 On macOS the Linux checkout reports a few netfilter headers as modified, because their names differ
 only in case. None of them is compiled.
