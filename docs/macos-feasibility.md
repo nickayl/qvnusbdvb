@@ -2,8 +2,9 @@
 
 The Linux 7.3.8 driver of the Hauppauge WinTV-soloHD (`2040:8268`) compiles with AppleClang without a
 change to any of its source files and links, with the userspace kernel shim of webcamd, into one
-program. The probe functions of its demodulator and tuner drivers run. No USB device can be bound
-yet, and nothing here has touched the hardware.
+program. Its USB calls run over a transport with two implementations, libusb and a simulated device,
+and on the simulated one the register, I2C and streaming code of `em28xx` works end to end. A real
+device cannot be bound to the driver yet, and nothing here has touched the hardware.
 
 Measured on 7 December 2026 on an Apple silicon Mac with macOS 27.2.1, Apple clang 21.0.0,
 CMake 4.5.1, libusb 1.0.30.
@@ -14,6 +15,10 @@ cmake --build build
 ctest --test-dir build
 build/qvnusbdvb probe
 ```
+
+`-DQVN_SANITIZE=address,undefined` or `thread` builds with sanitizers; the thread sanitizer leaves the
+drivers out. CI runs the portable part on Linux under both, and the whole project on macOS under the
+first.
 
 The configuration step downloads Linux and webcamd at fixed commits into the build folder.
 
@@ -38,6 +43,10 @@ The bridge needs none. `si2168` reads the chip revision and then asks for
 file matching its part and ROM revision, and a Si2157 without one runs from its ROM. Which revisions
 the soloHD carries is only known from the device.
 
+qvnusbdvb reads firmware from the folder the user names (`--firmware`) and nowhere else. It downloads
+nothing and carries no firmware. A missing file answers `-ENOENT`, which lets `si2157` try its other
+name, and a file that cannot be used answers `-EINVAL`, which does not.
+
 `linux-firmware` ships none of these files. They are collected in
 [LibreELEC/dvb-firmware](https://github.com/LibreELEC/dvb-firmware), which states no licence, so this
 repository does not carry them and a product cannot assume it may.
@@ -47,7 +56,7 @@ repository does not carry them and a product cannot assume it may.
 | Project | Commit | Licence | Use here |
 |---|---|---|---|
 | [Linux](https://github.com/gregkh/linux) | `v7.3.8` | GPL-2.0 | `si2157`, `si2168`, `em28xx` (cards, core, DVB, I2C), `dvb-core`, unchanged |
-| [webcamd](https://github.com/hselasky/webcamd) | `5e085e420fe9` (April 2023) | BSD-2-Clause; its I2C core and mux are GPL | threads, completions, work queues, timers, firmware loader, I2C core and mux, ID allocators, module init |
+| [webcamd](https://github.com/hselasky/webcamd) | `5e085e420fe9` (April 2023) | BSD-2-Clause; its I2C core and mux are GPL | threads, completions, work queues, timers, I2C core and mux, ID allocators, module init |
 | [dualhd-mac](https://github.com/mattrasband/dualhd-mac) | `3e7862cb19be` | GPL-2.0 | reference only |
 
 webcamd is a FreeBSD daemon. Its USB layer (`linux_usb.c`, about 2,900 lines) is written for
@@ -59,13 +68,14 @@ reports that libusb reaches this family of bridges on macOS without a kernel ext
 
 ## What macOS needed
 
-None of this touches a Linux source file. The changes to webcamd are one patch of six files in
+None of this touches a Linux source file. The changes to webcamd are one patch of five files in
 [`patches`](../patches); the rest is in [`compat`](../compat).
 
 - webcamd uses FreeBSD linker sets to find module init functions. They are provided over Mach-O
   sections.
 - Darwin condition variables cannot wait on the monotonic clock, so timed waits became relative.
 - Darwin already defines `uuid_t`.
+- Linux is built without strict aliasing and strict overflow assumptions, and so are the drivers here.
 - Linux moved on since 2023: I2C `probe` and `remove` signatures, the mux call, `dev_uevent`, and
   about thirty small helpers.
 
@@ -73,10 +83,30 @@ Three faults compiled cleanly and would have failed at run time:
 
 - Linux 7.3 writes `auto` for a deduced type, through a macro in a header the shim empties. In gnu11
   the same line declares an `int`.
-- The shim's `request_firmware` answered `-EINVAL` for a missing file, while `si2157` tries its other
-  file name on `-ENOENT` only.
+- webcamd's firmware loader answered `-EINVAL` for a missing file, while `si2157` tries its other
+  file name on `-ENOENT` only. It has been replaced by the loader described above.
 - webcamd's daemon calls `idr_init_cache`; a new host that does not gets ID allocator nodes of zero
   size. AddressSanitizer found it behind an intermittent crash.
+
+## The USB transport
+
+`src/usb/transport.hpp` is the role of an open device, with `LibusbTransport` over the asynchronous
+interface of libusb and a `SimulatedTransport` used by the tests. The rules Linux drivers rely on live
+in the common part:
+
+- completions run one at a time on a thread of their own, never inside the call that submitted;
+- `usb_kill_urb` returns once the completion has run, and refuses resubmission meanwhile;
+- a call that would wait, made from a completion, is refused instead of deadlocking;
+- a removed device ends what is under way with `-ESHUTDOWN` and answers `-ENODEV` afterwards, and a
+  device that comes back is a new transport.
+
+| Linux call | Carried as |
+|---|---|
+| `usb_control_msg`, `usb_set_interface`, `usb_clear_halt` | synchronous, with the interface's errno values |
+| `usb_submit_urb`, `usb_kill_urb` for control, bulk and isochronous URBs | libusb asynchronous transfers and one event thread |
+| interrupt URBs | refused with `-ENOSYS`; the DVB path submits none |
+
+Isochronous packets must be contiguous in the buffer, as `em28xx` lays them out.
 
 ## What runs
 
@@ -84,29 +114,37 @@ Three faults compiled cleanly and would have failed at run time:
 asks the `em28xx` device table about each. On the test machine no USB device was attached. A claimed
 device is reported and refused, since nothing can bind it yet.
 
-The cases attach `si2168` and `si2157` to a scripted I2C bus, with the configuration `em28xx` uses for
-this board: no answer, a chip that never becomes ready (given up after 143 ms, for a 140 ms timeout
-in the driver), the error bit, an unknown revision, a missing tuner, and fifty attach and release
-cycles. A scripted chip says nothing about the real one.
+| Cases | What they run | Conditions covered |
+|---|---|---|
+| 16 transport | the common rules on the simulated device, and libusb refusing an absent one | short reads, silence and time limits, endpoint stall, kill against resubmission, removal and return |
+| 4 firmware | the firmware folder | names with folders, empty, oversized and absent files |
+| 8 chip probe | `si2168` and `si2157` on a scripted I2C bus | no answer, never ready (given up after 143 ms for a 140 ms timeout), error bit, unknown revision, missing tuner |
+| 14 bridge | `em28xx`, `si2168` and the Linux USB calls on a simulated EM28178 | register and control URB access, bulk and isochronous streaming, stall, removal mid-stream, firmware sound, damaged, missing, truncated |
+
+The simulated bridge speaks the vendor protocol `em28xx` uses (registers, I2C messages through
+requests 2 and 3, a transport stream on endpoint `0x84`). The simulated demodulator refuses a firmware
+image whose CRC is wrong; how the real chip reacts to one is not known. A simulation shows that the
+host code behaves, and nothing about the real device.
 
 ## What is missing
 
 | Piece | State | Way forward |
 |---|---|---|
-| Device binding | not written | build `usb_device` and `usb_interface` from libusb descriptors and call the `em28xx` probe |
-| Control transfers | refused with `-ENOSYS` | `libusb_control_transfer` |
-| Bulk and isochronous URBs | refused with `-ENOSYS` | libusb asynchronous transfers and one event thread that runs the completion callbacks |
-| Firmware loading, work queues, completions | compiled, never exercised | first tuning with real hardware |
+| Device binding | not written | build the interfaces and endpoints from libusb descriptors and call the `em28xx` probe |
+| `LibusbTransport` | compiled, never run against a device | first run with hardware, isochronous transfers and removal included |
+| Work queues, frontend thread, demux | compiled, never exercised | first tuning |
 | Camera sensors, analog EEPROM | stubs that log and fail | the soloHD uses neither |
 | Device nodes | not compiled | the socket bridge below |
 
 ### The bridge that replaces CUSE
 
-This part is a design, with no code yet. The drivers keep their Linux interface: the host calls the
-`file_operations` that `dvb-core` registers, as webcamd's `linux_file.c` does for CUSE, so tuning is
-`FE_SET_PROPERTY` and `FE_READ_STATUS`, and the stream is a demux filter on PID `0x2000` read from the
-DVR device. Outwards it offers a Unix domain socket for control (one JSON object per line: list,
-tune, status, stop) and one connection per stream carrying raw transport packets to qvntunerlib.
+This part is a design, with no code yet. Decisions are taken in the server processes (qvnusbdvb,
+qvntuner and the Quven server); clients only present what they are told. The drivers keep their Linux
+interface: the host calls the `file_operations` that `dvb-core` registers, as webcamd's `linux_file.c`
+does for CUSE, so tuning is `FE_SET_PROPERTY` and `FE_READ_STATUS`, and the stream is a demux filter on
+PID `0x2000` read from the DVR device. Outwards it offers a Unix domain socket for control (one JSON
+object per line: list, tune, status, stop) and one connection per stream carrying raw transport packets
+to qvntunerlib.
 
 ## What the hardware has to answer first
 

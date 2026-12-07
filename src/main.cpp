@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /// @file
 /// `qvnusbdvb probe` starts the hosted drivers and says which attached devices they claim.
-/// Exit status 0 when none is claimed, 3 when one is claimed and cannot be bound yet, 2 on a refused
+/// `--firmware` names the folder the drivers read firmware from; nothing is read from anywhere else.
+/// Exit status 0 when no device is claimed, 3 when one is claimed and cannot be bound yet, 2 on a refused
 /// command line or a USB failure.
 
 #include "log.hpp"
@@ -10,29 +11,58 @@
 #include <qvnusbdvb/kernel.h>
 
 #include <cstdio>
+#include <filesystem>
+#include <optional>
 #include <print>
+#include <span>
 #include <string_view>
+
+namespace {
+
+/// What the command line asks for.
+struct Options {
+    qvn::LogLevel threshold = qvn::LogLevel::warn;
+    const char* firmware = nullptr;
+};
+
+/// @return The options of an accepted command line, or nothing.
+std::optional<Options> parse(std::span<char* const> arguments)
+{
+    if (arguments.size() < 2 || std::string_view(arguments[1]) != "probe" || arguments.size() % 2 != 0) {
+        return std::nullopt;
+    }
+    Options options;
+    for (std::size_t index = 2; index < arguments.size(); index += 2) {
+        const std::string_view name = arguments[index];
+        if (name == "--log") {
+            const auto level = qvn::Log::parse(arguments[index + 1]);
+            if (!level) {
+                return std::nullopt;
+            }
+            options.threshold = *level;
+        }
+        else if (name == "--firmware" && std::filesystem::is_directory(arguments[index + 1])) {
+            options.firmware = arguments[index + 1];
+        }
+        else {
+            return std::nullopt;
+        }
+    }
+    return options;
+}
+
+}  // namespace
 
 int main(int argc, char* argv[])
 {
-    qvn::LogLevel threshold = qvn::LogLevel::warn;
-    const bool probe = argc >= 2 && std::string_view(argv[1]) == "probe";
-    bool accepted = probe && argc == 2;
-    if (probe && argc == 4 && std::string_view(argv[2]) == "--log") {
-        const auto level = qvn::Log::parse(argv[3]);
-        accepted = level.has_value();
-        threshold = level.value_or(threshold);
-    }
-    if (!accepted) {
-        std::println(stderr, "usage: qvnusbdvb probe [--log trace|debug|info|warn|error]");
+    const auto options = parse(std::span<char* const>(argv, static_cast<std::size_t>(argc)));
+    if (!options) {
+        std::println(stderr, "usage: qvnusbdvb probe [--firmware <existing folder>] [--log trace|debug|info|warn|error]");
         return 2;
     }
 
-    const qvn::Log log(threshold);
-    if (qvn_kernel_start("firmware") != 0) {
-        log.write(qvn::LogLevel::error, "the hosted drivers did not start");
-        return 2;
-    }
+    const qvn::Log log(options->threshold);
+    qvn_kernel_start(options->firmware);
 
     const auto bus = qvn::UsbBus::open(log);
     if (!bus) {

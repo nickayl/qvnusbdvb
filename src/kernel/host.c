@@ -4,6 +4,7 @@
  * and the two em28xx services that are not built.
  */
 
+#include <qvnusbdvb/firmware.h>
 #include <qvnusbdvb/kernel.h>
 
 #include <linux/idr.h>
@@ -14,17 +15,15 @@
 unsigned long PAGE_SIZE;
 unsigned long PAGE_MASK;
 unsigned char PAGE_SHIFT;
-char global_fw_prefix[128];
 
-int
+void
 qvn_kernel_start(const char *firmware_directory)
 {
 	static int started;
 
 	if (started)
-		return (0);
-	if (strlcpy(global_fw_prefix, firmware_directory, sizeof(global_fw_prefix)) >= sizeof(global_fw_prefix))
-		return (-1);
+		return;
+	qvn_firmware_configure(firmware_directory);
 	PAGE_SIZE = getpagesize();
 	PAGE_MASK = ~(PAGE_SIZE - 1);
 	for (PAGE_SHIFT = 0; (1UL << PAGE_SHIFT) != PAGE_SIZE; PAGE_SHIFT++)
@@ -36,7 +35,6 @@ qvn_kernel_start(const char *firmware_directory)
 	linux_init();
 	linux_late();
 	started = 1;
-	return (0);
 }
 
 /* Drivers and callers share one address space. */

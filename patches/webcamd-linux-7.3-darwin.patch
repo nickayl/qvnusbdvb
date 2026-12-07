@@ -20,20 +20,6 @@ index 833afb7..ee7375b 100644
  
  	/* driver model interfaces that don't relate to enumeration  */
  	void (*shutdown)(struct i2c_client *);
-diff --git a/kernel/linux_firmware.c b/kernel/linux_firmware.c
-index 95e63a5..21d46b6 100644
---- a/kernel/linux_firmware.c
-+++ b/kernel/linux_firmware.c
-@@ -107,7 +107,8 @@ request_firmware(const struct firmware **ppfw, const char *name,
- 
- 	if (f < 0) {
- 		free(fw);
--		return (-EINVAL);
-+		/* Drivers try their alternate file name on -ENOENT only. */
-+		return (-ENOENT);
- 	}
- 	size = lseek(f, 0, SEEK_END);
- 	if (size < 0) {
 diff --git a/kernel/linux_i2c.c b/kernel/linux_i2c.c
 index ac131ea..f370adb 100644
 --- a/kernel/linux_i2c.c

@@ -4,6 +4,9 @@
 
 #include <qvnusbdvb/kernel.h>
 
+#include "kernel/solohd_chips.h"
+#include "support/chips.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -18,55 +21,14 @@
 
 namespace {
 
-/// A device answering on the scripted bus.
-class Chip {
-public:
-    Chip() = default;
-    Chip(const Chip&) = delete;
-    Chip& operator=(const Chip&) = delete;
-    virtual ~Chip() = default;
-
-    /// Fills a read message.
-    /// @param data The bytes the driver asked for, zeroed.
-    virtual void answer(std::span<std::uint8_t> data) = 0;
-
-    /// The number of read messages answered.
-    int reads = 0;
-};
-
-/// Acknowledges everything and never says it is clear to send.
-class SilentChip final : public Chip {
-public:
-    void answer(std::span<std::uint8_t>) override {}
-};
-
-/// Reports the error bit of the Silicon Labs command protocol.
-class FailingChip final : public Chip {
-public:
-    void answer(std::span<std::uint8_t> data) override { data[0] = 0xC0; }
-};
-
-/// Is clear to send and reports a part revision to a long enough read.
-class ReadyChip final : public Chip {
-public:
-    explicit ReadyChip(std::array<std::uint8_t, 4> revision) : _revision(revision) {}
-
-    void answer(std::span<std::uint8_t> data) override
-    {
-        data[0] = 0x80;
-        if (data.size() > _revision.size()) {
-            std::ranges::copy(_revision, data.begin() + 1);
-        }
-    }
-
-private:
-    std::array<std::uint8_t, 4> _revision;
-};
-
-constexpr std::array<std::uint8_t, 4> si2168_b40{'B', 68, '4', '0'};
-constexpr std::array<std::uint8_t, 4> no_such_part{'Z', 99, '9', '9'};
-constexpr std::uint16_t demodulator_address = 0x64;
-constexpr std::uint16_t tuner_address = 0x60;
+using qvn::testing::Chip;
+using qvn::testing::demodulator_address;
+using qvn::testing::FailingChip;
+using qvn::testing::no_such_part;
+using qvn::testing::ReadyChip;
+using qvn::testing::si2168_b40;
+using qvn::testing::SilentChip;
+using qvn::testing::tuner_address;
 
 /// A bus with a chip at some addresses; every other address is not acknowledged.
 class ScriptedBus final {
@@ -91,11 +53,14 @@ private:
         if (chip == chips.end()) {
             return -ENXIO;
         }
+        const std::span<std::uint8_t> bytes(data, length);
         if (read != 0 && length != 0) {
-            const std::span<std::uint8_t> bytes(data, length);
             std::ranges::fill(bytes, std::uint8_t{0});
             ++chip->second->reads;
             chip->second->answer(bytes);
+        }
+        else if (length != 0) {
+            chip->second->receive(bytes);
         }
         return 0;
     }
@@ -206,7 +171,8 @@ int main(int argc, char* argv[])
         std::println(stderr, "usage: qvnusbdvb_tests <case>");
         return 2;
     }
-    if (qvn_kernel_start("firmware") != 0 || !chosen->second()) {
+    qvn_kernel_start(nullptr);
+    if (!chosen->second()) {
         std::println(stderr, "failed: {}", argv[1]);
         return 1;
     }
