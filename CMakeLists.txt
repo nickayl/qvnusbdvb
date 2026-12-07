@@ -158,7 +158,8 @@ if(BUILD_TESTING)
         stalled_stream_recovers control_read_under_a_lock_while_streaming removed_while_streaming
         chips_behind_a_removed_device sound_firmware damaged_firmware
         missing_firmware no_firmware_folder truncated_firmware firmware_that_is_a_folder)
-    qvn_cases(device qvnusbdvb_device_tests binds_from_descriptors refused_devices tunes_locks_and_streams no_signal
+    qvn_cases(device qvnusbdvb_device_tests binds_from_descriptors refused_devices tunes_locks_and_streams selects_a_pipe
+        no_signal
         demodulator_without_firmware removed_while_streaming removed_while_idle_and_released_while_streaming
         isochronous_device through_the_socket)
     # No tuner is attached to a machine that builds this.

@@ -114,6 +114,10 @@ public:
         else if (_downloading) {
             _crc = crc32(data, _crc);
         }
+        else if (data.size() == 3 && data[0] == 0x52) {
+            // The pipe selection: its number, then whether the chip is to use it.
+            pipe = data[2] != 0 ? int{data[1]} : automatic_pipe;
+        }
     }
 
     void answer(std::span<std::uint8_t> data) override
@@ -133,6 +137,12 @@ public:
         }
     }
 
+    /// The value of pipe before any selection, and the one for a selection left to the chip.
+    static constexpr int no_selection = -2;
+    static constexpr int automatic_pipe = -1;
+
+    /// The last physical layer pipe selected.
+    std::atomic<int> pipe = no_selection;
     /// Whether the last boot command was accepted.
     std::atomic<bool> booted = false;
     /// Whether there is a signal to lock on.

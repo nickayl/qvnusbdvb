@@ -64,7 +64,8 @@ bool set_non_blocking(int descriptor) noexcept
 std::expected<TuneRequest, std::string> tune_request(const Json& message)
 {
     for (const auto& [key, value] : message.items()) {
-        if (key != "id" && key != "command" && key != "delivery_system" && key != "frequency_hz" && key != "bandwidth_hz") {
+        if (key != "id" && key != "command" && key != "delivery_system" && key != "frequency_hz" && key != "bandwidth_hz"
+            && key != "plp") {
             return std::unexpected(key);
         }
     }
@@ -86,6 +87,13 @@ std::expected<TuneRequest, std::string> tune_request(const Json& message)
         return std::unexpected("bandwidth_hz");
     }
     request.bandwidth_hz = bandwidth->get<std::uint32_t>();
+    if (const auto plp = message.find("plp"); plp != message.end()) {
+        // DVB-T has no pipes, so one named there is a mistake of the caller and not a thing to ignore.
+        if (request.delivery != Delivery::dvbt2 || !plp->is_number_unsigned() || plp->get<std::uint64_t>() > 255) {
+            return std::unexpected("plp");
+        }
+        request.plp = plp->get<std::uint8_t>();
+    }
     return request;
 }
 

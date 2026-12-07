@@ -1,7 +1,9 @@
-# Bridge protocol, version 1
+# Bridge protocol, version 2
 
 The contract between `qvnusbdvb serve` and the program that reads the tuner. The process takes every
 decision; the client asks and reads.
+
+Version 2 added `plp`. The server speaks this version alone and refuses version 1.
 
 ## Transport
 
@@ -20,7 +22,7 @@ qvnusbdvb serve --socket <path> [--firmware <folder>] [--log trace|debug|info|wa
 | End | `SIGINT` or `SIGTERM`; the socket file is removed |
 | Exit status | 0 ended on request, 2 command line, USB or socket failure, 4 no supported tuner, 5 tuner unusable |
 
-One process serves one tuner. There is a server for macOS only: version 1 has no Windows transport, and
+One process serves one tuner. There is a server for macOS only: the protocol has no Windows transport, and
 on Linux the kernel drivers are used directly.
 
 ## Connections
@@ -32,26 +34,26 @@ Control messages are UTF-8 JSON objects, one per line, ended by `\n`, at most 40
 newline. The first line of every connection is the opening:
 
 ```
-{"protocol":1,"role":"control"}
-{"protocol":1,"role":"stream"}
+{"protocol":2,"role":"control"}
+{"protocol":2,"role":"stream"}
 ```
 
 Accepted:
 
 ```
-{"ok":true,"protocol":1,"server":"qvnusbdvb"}
+{"ok":true,"protocol":2,"server":"qvnusbdvb"}
 ```
 
 Refused, after which the server closes the connection. `protocol` states the version the server speaks:
 
 ```
-{"ok":false,"error":"protocol.unsupported","protocol":1}
+{"ok":false,"error":"protocol.unsupported","protocol":2}
 ```
 
 | Opening error | Meaning |
 |---|---|
 | `message.malformed` | the line is not a JSON object |
-| `protocol.unsupported` | `protocol` is missing or is not 1 |
+| `protocol.unsupported` | `protocol` is missing or is not 2 |
 | `role.unknown` | `role` is neither `control` nor `stream` |
 | `control.busy` | a control connection is already served |
 | `stream.busy` | a stream connection is already served |
@@ -81,7 +83,7 @@ with no stream connection open, `overflows` the times the driver dropped data th
 ### tune
 
 ```
-{"id":7,"command":"tune","delivery_system":"DVBT2","frequency_hz":498000000,"bandwidth_hz":8000000}
+{"id":7,"command":"tune","delivery_system":"DVBT2","frequency_hz":498000000,"bandwidth_hz":8000000,"plp":0}
 ```
 
 | Field | Values |
@@ -89,10 +91,11 @@ with no stream connection open, `overflows` the times the driver dropped data th
 | `delivery_system` | `"DVBT"` or `"DVBT2"` |
 | `frequency_hz` | integer, 42000000 to 1002000000 |
 | `bandwidth_hz` | integer: 1712000, 5000000, 6000000, 7000000, 8000000 or 10000000 |
+| `plp` | optional, DVB-T2 only: integer 0 to 255; absent leaves the choice to the demodulator |
 
-All three are required. Any other field, apart from `id` and `command`, is refused. A successful reply
+All are required except `plp`. Any other field, apart from `id` and `command`, is refused by name. A successful reply
 means the request was accepted, and reception is reported later by events. A `tune` while tuned retunes.
-No PLP can be chosen for DVB-T2.
+A pipe is never carried over from one `tune` to the next.
 
 | Request error | Meaning |
 |---|---|
@@ -159,7 +162,7 @@ open a new stream connection after the reply.
 Closing the control connection stops the tuner and closes the stream connection. A control connection
 that leaves more than 64 KiB of replies unread is closed.
 
-## Not in version 1
+## Not in version 2
 
-Signal strength and quality, PLP selection, PID filtering, more than one tuner or client, and noticing
+Signal strength and quality, PID filtering, more than one tuner or client, and noticing
 that a removed device has come back.

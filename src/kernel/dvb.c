@@ -89,16 +89,16 @@ qvn_tuner_name(const struct qvn_tuner *tuner)
 }
 
 enum qvn_dvb_result
-qvn_tuner_tune(struct qvn_tuner *tuner, enum qvn_delivery delivery, uint32_t frequency_hz, uint32_t bandwidth_hz)
+qvn_tuner_tune(struct qvn_tuner *tuner, enum qvn_delivery delivery, uint32_t frequency_hz, uint32_t bandwidth_hz,
+    const uint8_t *plp)
 {
-	struct dtv_property properties[] = {
+	struct dtv_property properties[6] = {
 		{ .cmd = DTV_CLEAR },
 		{ .cmd = DTV_DELIVERY_SYSTEM, .u.data = delivery == QVN_DELIVERY_DVBT2 ? SYS_DVBT2 : SYS_DVBT },
 		{ .cmd = DTV_FREQUENCY, .u.data = frequency_hz },
 		{ .cmd = DTV_BANDWIDTH_HZ, .u.data = bandwidth_hz },
-		{ .cmd = DTV_TUNE },
 	};
-	struct dtv_properties request = { .num = ARRAY_SIZE(properties), .props = properties };
+	struct dtv_properties request = { .num = 4, .props = properties };
 	struct dmx_pes_filter_params filter = {
 		.pid = QVN_WHOLE_MULTIPLEX,
 		.input = DMX_IN_FRONTEND,
@@ -107,6 +107,11 @@ qvn_tuner_tune(struct qvn_tuner *tuner, enum qvn_delivery delivery, uint32_t fre
 		.flags = DMX_IMMEDIATE_START,
 	};
 	int error;
+
+	/* DTV_CLEAR leaves no pipe named, which is the demodulator's own choice. */
+	if (plp != NULL)
+		properties[request.num++] = (struct dtv_property){ .cmd = DTV_STREAM_ID, .u.data = *plp };
+	properties[request.num++] = (struct dtv_property){ .cmd = DTV_TUNE };
 
 	qvn_tuner_stop(tuner);
 	error = qvn_control(tuner->frontend, FE_SET_PROPERTY, &request);

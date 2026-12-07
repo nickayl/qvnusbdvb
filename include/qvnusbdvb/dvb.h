@@ -59,10 +59,11 @@ const char *qvn_tuner_name(const struct qvn_tuner *tuner);
  * @param delivery The delivery system.
  * @param frequency_hz The centre frequency.
  * @param bandwidth_hz The channel bandwidth.
+ * @param plp The physical layer pipe of a DVB-T2 multiplex, or NULL to leave the choice to the demodulator.
  * @return Whether the request was accepted; reception is reported by qvn_tuner_signal.
  */
 enum qvn_dvb_result qvn_tuner_tune(struct qvn_tuner *tuner, enum qvn_delivery delivery, uint32_t frequency_hz,
-    uint32_t bandwidth_hz);
+    uint32_t bandwidth_hz, const uint8_t *plp);
 
 /**
  * @param tuner The tuner.

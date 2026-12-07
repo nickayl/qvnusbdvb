@@ -208,6 +208,32 @@ void tunes_locks_and_streams()
     check(again.packets >= 2'000 && again.broken == 0, "packets again");
 }
 
+/// The frontend thread applies a tune, so what reaches the demodulator is awaited.
+void selects_a_pipe()
+{
+    Stick stick;
+    const auto transport = stick.plug();
+    const auto tuner = KernelTuner::open(quiet, *transport);
+    check(tuner.has_value(), "a tuner");
+    if (!tuner) {
+        return;
+    }
+    check((*tuner)->tune(channel).has_value() && locks(**tuner), "a DVB-T lock");
+    std::this_thread::sleep_for(100ms);
+    check(stick.demodulator.pipe == SimulatedDemodulator::no_selection, "no pipe selection in DVB-T");
+    const auto selects = [&](std::optional<std::uint8_t> plp, int expected) {
+        const qvn::bridge::TuneRequest request{qvn::bridge::Delivery::dvbt2, 522'000'000, 8'000'000, plp};
+        check((*tuner)->tune(request).has_value(), "the tune");
+        check(eventually([&] { return stick.demodulator.pipe == expected; }),
+              "pipe " + std::to_string(expected) + " to reach the demodulator, got " + std::to_string(stick.demodulator.pipe.load()));
+    };
+    selects(std::nullopt, SimulatedDemodulator::automatic_pipe);
+    selects(0, 0);
+    selects(255, 255);
+    // A tune that names none must not keep the pipe of the one before.
+    selects(std::nullopt, SimulatedDemodulator::automatic_pipe);
+}
+
 void no_signal()
 {
     Stick stick;
@@ -330,10 +356,10 @@ void through_the_socket()
     const std::jthread serving([&](const std::stop_token& stop) { (*server)->run(stop); });
 
     qvn::testing::BridgeClient control(socket);
-    control.send(json{{"protocol", 1}, {"role", "control"}});
+    control.send(json{{"protocol", 2}, {"role", "control"}});
     check(control.receive().value_or(json::object()).value("ok", false), "the control opening");
     qvn::testing::BridgeClient packets(socket);
-    packets.send(json{{"protocol", 1}, {"role", "stream"}});
+    packets.send(json{{"protocol", 2}, {"role", "stream"}});
     check(packets.receive().value_or(json::object()).value("ok", false), "the stream opening");
     control.send(json{{"command", "tune"}, {"delivery_system", "DVBT"}, {"frequency_hz", 498'000'000}, {"bandwidth_hz", 8'000'000}});
     check(control.receive_until("state", "locked").has_value(), "a locked event");
@@ -354,6 +380,7 @@ int main(int argc, char* argv[])
         {"binds_from_descriptors", binds_from_descriptors},
         {"refused_devices", refused_devices},
         {"tunes_locks_and_streams", tunes_locks_and_streams},
+        {"selects_a_pipe", selects_a_pipe},
         {"no_signal", no_signal},
         {"demodulator_without_firmware", demodulator_without_firmware},
         {"removed_while_streaming", removed_while_streaming},

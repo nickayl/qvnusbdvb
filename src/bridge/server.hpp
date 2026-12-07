@@ -21,7 +21,7 @@
 namespace qvn::bridge {
 
 /// The version of the protocol this server speaks.
-inline constexpr int protocol_version = 1;
+inline constexpr int protocol_version = 2;
 
 /// The longest control message accepted, its newline included.
 inline constexpr std::size_t largest_message = 4096;

@@ -43,6 +43,8 @@ public:
     std::atomic<std::size_t> chunk = 188 * 10;
     std::atomic<bool> streaming = false;
     std::atomic<std::uint32_t> tuned_hz = 0;
+    /// The pipe of the last tune, or -1 when it named none.
+    std::atomic<int> tuned_plp = -1;
     std::atomic<int> stops = 0;
     std::atomic<std::uint64_t> read_bytes = 0;
 
@@ -54,6 +56,7 @@ public:
             return std::unexpected(static_cast<TunerError>(tune_error.load()));
         }
         tuned_hz = request.frequency_hz;
+        tuned_plp = request.plp ? int{*request.plp} : -1;
         streaming = true;
         return {};
     }
@@ -128,12 +131,12 @@ struct Running {
     [[nodiscard]] std::unique_ptr<BridgeClient> open(std::string_view role, std::string_view expected_error = {}) const
     {
         auto client = std::make_unique<BridgeClient>(folder.socket());
-        client->send(json{{"protocol", 1}, {"role", role}});
+        client->send(json{{"protocol", 2}, {"role", role}});
         const auto reply = client->receive();
         check(reply.has_value(), "an answer to the opening");
         if (reply) {
             if (expected_error.empty()) {
-                check(reply->value("ok", false) && reply->value("protocol", 0) == 1, "an accepted opening with the protocol version");
+                check(reply->value("ok", false) && reply->value("protocol", 0) == 2, "an accepted opening with the protocol version");
             }
             else {
                 check(!reply->value("ok", true) && reply->value("error", std::string()) == expected_error,
@@ -176,14 +179,15 @@ void openings()
 {
     Running running;
     for (const auto& [message, error] : std::initializer_list<std::pair<std::string, std::string>>{
-             {R"({"protocol":2,"role":"control"})", "protocol.unsupported"},
-             {R"({"protocol":"1","role":"control"})", "protocol.unsupported"},
+             {R"({"protocol":3,"role":"control"})", "protocol.unsupported"},
+             {R"({"protocol":"2","role":"control"})", "protocol.unsupported"},
              {R"({"role":"control"})", "protocol.unsupported"},
-             {R"({"protocol":1,"role":"admin"})", "role.unknown"},
-             {R"({"protocol":1})", "role.unknown"},
+             {R"({"protocol":1,"role":"control"})", "protocol.unsupported"},
+             {R"({"protocol":2,"role":"admin"})", "role.unknown"},
+             {R"({"protocol":2})", "role.unknown"},
              {R"([1,"control"])", "message.malformed"},
              {"not json", "message.malformed"},
-             {R"({"protocol":1,"role":"stream"})", "stream.no_control"}}) {
+             {R"({"protocol":2,"role":"stream"})", "stream.no_control"}}) {
         BridgeClient client(running.folder.socket());
         client.send_text(message + "\n");
         const auto reply = client.receive();
@@ -251,7 +255,20 @@ void refused_tunes()
     refused(with("bandwidth_hz", 9000000), "bandwidth_hz");
     refused(without("bandwidth_hz"), "bandwidth_hz");
     refused(with("frequncy_hz", 1), "frequncy_hz");
+    refused(with("plp", 0), "plp");
+    const auto t2 = [&](const json& plp) {
+        json message = with("delivery_system", "DVBT2");
+        message["plp"] = plp;
+        return message;
+    };
+    for (const json& plp : {json(256), json(-1), json(1.0), json("1"), json(nullptr), json(true), json(4294967296ULL)}) {
+        refused(t2(plp), "plp");
+    }
     check(running.tuner.tuned_hz == 0, "no invalid request to reach the tuner");
+    for (const int plp : {0, 255}) {
+        check(ask(*control, t2(plp)).value("ok", false) && running.tuner.tuned_plp == plp, "pipe " + std::to_string(plp));
+    }
+    check(ask(*control, with("delivery_system", "DVBT2")).value("ok", false) && running.tuner.tuned_plp == -1, "no pipe when none is named");
 }
 
 void oversized_message()
@@ -403,7 +420,7 @@ void stream_close_reasons()
     const std::string second = reason();
     check(second == "client_left", "client_left for a stream client that leaves, got " + second);
     BridgeClient hurried(running.folder.socket());
-    hurried.send_text("{\"protocol\":1,\"role\":\"stream\"}\nanything");
+    hurried.send_text("{\"protocol\":2,\"role\":\"stream\"}\nanything");
     const std::string third = reason();
     check(third == "unexpected_data", "unexpected_data for bytes sent with the opening, got " + third);
 }

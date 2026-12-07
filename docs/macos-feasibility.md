@@ -130,7 +130,7 @@ The process does not watch for a removed device to return, although binding the 
 | 15 server | the socket protocol with a scripted tuner | malformed and oversized messages, second clients, slow and vanishing clients, socket files |
 | 8 chip probe | `si2168` and `si2157` on a scripted I2C bus | silent, failing, unknown and absent chips |
 | 15 bridge | `em28xx` register, I2C and URB code | streaming, stall, removal, blocking calls under a lock, firmware sound, damaged, missing, truncated |
-| 9 device | probe to socket on a simulated soloHD | refused descriptors, lock, DVB-T and T2, stop, no signal, no firmware, removal and rebinding, isochronous |
+| 10 device | probe to socket on a simulated soloHD | refused descriptors, lock, DVB-T and T2, pipe selection, stop, no signal, no firmware, removal and rebinding, isochronous |
 | 3 command line | `probe` and `serve` | refused arguments, no device attached |
 
 The simulation shows that the host code behaves. It says nothing about the real device: the descriptors

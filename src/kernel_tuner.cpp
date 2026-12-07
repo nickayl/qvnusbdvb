@@ -75,7 +75,8 @@ std::expected<void, bridge::TunerError> KernelTuner::tune(const bridge::TuneRequ
         return std::unexpected(bridge::TunerError::removed);
     }
     const qvn_delivery delivery = request.delivery == bridge::Delivery::dvbt2 ? QVN_DELIVERY_DVBT2 : QVN_DELIVERY_DVBT;
-    const qvn_dvb_result result = qvn_tuner_tune(_tuner, delivery, request.frequency_hz, request.bandwidth_hz);
+    const qvn_dvb_result result = qvn_tuner_tune(_tuner, delivery, request.frequency_hz, request.bandwidth_hz,
+                                                 request.plp ? &*request.plp : nullptr);
     if (result != QVN_DVB_OK) {
         return std::unexpected(present() ? error_of(result) : bridge::TunerError::removed);
     }

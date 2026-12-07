@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -20,6 +21,8 @@ struct TuneRequest {
     Delivery delivery = Delivery::dvbt;
     std::uint32_t frequency_hz = 0;
     std::uint32_t bandwidth_hz = 0;
+    /// The physical layer pipe of a DVB-T2 multiplex; absent leaves the choice to the demodulator.
+    std::optional<std::uint8_t> plp = std::nullopt;
 };
 
 /// What the demodulator receives.
