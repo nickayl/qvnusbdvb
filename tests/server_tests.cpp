@@ -116,9 +116,10 @@ struct Running {
     std::unique_ptr<Server> server;
     std::jthread thread;
 
-    explicit Running(std::chrono::milliseconds lock_timeout = 5s, std::size_t backlog = 4U * 1024U * 1024U)
+    explicit Running(std::chrono::milliseconds lock_timeout = 5s, std::size_t backlog = 4U * 1024U * 1024U,
+                     std::chrono::milliseconds fault_grace = 2s)
     {
-        auto listening = Server::listen(quiet, tuner, ServerOptions{folder.socket(), lock_timeout, backlog});
+        auto listening = Server::listen(quiet, tuner, ServerOptions{folder.socket(), lock_timeout, backlog, fault_grace});
         check(listening.has_value(), "the server to listen");
         server = std::move(*listening);
         thread = std::jthread([this](const std::stop_token& stop) { server->run(stop); });
@@ -336,6 +337,24 @@ void removal()
     check(ask(*again, {{"command", "info"}}).value("state", std::string()) == "removed", "a new client to be told the device is gone");
 }
 
+void passing_and_lasting_status_faults()
+{
+    Running running(5s, 4U * 1024U * 1024U, 500ms);
+    const auto control = running.open("control");
+    check(ask(*control, tune_message()).value("ok", false), "the tune");
+    check(control->receive_until("state", "locked").has_value(), "the lock");
+    running.tuner.signal_error = static_cast<int>(TunerError::failed);
+    std::this_thread::sleep_for(100ms);
+    running.tuner.signal_error = -1;
+    std::this_thread::sleep_for(700ms);
+    check(ask(*control, {{"command", "status"}}).value("state", std::string()) == "locked", "a passing fault to be forgiven");
+    check(running.tuner.stops == 0, "without stopping the tuner");
+    const auto started = std::chrono::steady_clock::now();
+    running.tuner.signal_error = static_cast<int>(TunerError::failed);
+    check(control->receive_until("state", "failed").has_value(), "a lasting fault to end the session");
+    check(std::chrono::steady_clock::now() - started >= 500ms, "after the grace and not before");
+}
+
 void reading_that_fails()
 {
     Running running;
@@ -447,6 +466,7 @@ int main(int argc, char* argv[])
         {"tuner_that_does_not_start", tuner_that_does_not_start},
         {"removal", removal},
         {"reading_that_fails", reading_that_fails},
+        {"passing_and_lasting_status_faults", passing_and_lasting_status_faults},
         {"slow_stream_client", slow_stream_client},
         {"client_that_leaves", client_that_leaves},
         {"silent_connections", silent_connections},

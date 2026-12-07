@@ -33,6 +33,29 @@ struct qvn_usb_node {
 	char product[64];
 };
 
+/*
+ * Releases webcamd's global lock, however deep the caller holds it, around a call that waits for another
+ * thread. atomic_drop keeps one level and may only run in the owner, because its count is global.
+ */
+static uint32_t
+qvn_release_lock(void)
+{
+	uint32_t held;
+
+	atomic_lock();
+	held = atomic_drop();
+	atomic_unlock();
+	return (held);
+}
+
+static void
+qvn_retake_lock(uint32_t held)
+{
+	atomic_lock();
+	atomic_pickup(held);
+	atomic_unlock();
+}
+
 static struct qvn_usb_transport *
 qvn_transport_of(struct usb_device *dev)
 {
@@ -495,9 +518,9 @@ usb_kill_urb(struct urb *urb)
 	urb->reject++;
 	atomic_unlock();
 	/* The completion being waited for takes the lock that spin_lock maps to. */
-	held = atomic_drop();
+	held = qvn_release_lock();
 	qvn_usb_kill(qvn_transport_of(urb->dev), state->transfer);
-	atomic_pickup(held);
+	qvn_retake_lock(held);
 	atomic_lock();
 	urb->reject--;
 	atomic_unlock();
@@ -516,9 +539,9 @@ usb_control_msg(struct usb_device *dev, unsigned int pipe, uint8_t request, uint
 
 	if (qvn_transport_of(dev) == NULL)
 		return (-ENODEV);
-	held = atomic_drop();
+	held = qvn_release_lock();
 	status = qvn_usb_control(qvn_transport_of(dev), setup, data, size, timeout, &actual);
-	atomic_pickup(held);
+	qvn_retake_lock(held);
 	return (status == QVN_USB_OK ? (int)actual : qvn_errno_of_call(status));
 }
 
@@ -530,9 +553,9 @@ usb_set_interface(struct usb_device *dev, uint8_t ifnum, uint8_t alternate)
 
 	if (qvn_transport_of(dev) == NULL)
 		return (-ENODEV);
-	held = atomic_drop();
+	held = qvn_release_lock();
 	status = qvn_usb_set_interface(qvn_transport_of(dev), ifnum, alternate);
-	atomic_pickup(held);
+	qvn_retake_lock(held);
 	return (qvn_errno_of_call(status));
 }
 
@@ -544,9 +567,9 @@ usb_clear_halt(struct usb_device *dev, unsigned int pipe)
 
 	if (qvn_transport_of(dev) == NULL)
 		return (-ENODEV);
-	held = atomic_drop();
+	held = qvn_release_lock();
 	status = qvn_usb_clear_halt(qvn_transport_of(dev), usb_pipeendpoint(pipe) | (pipe & USB_DIR_IN));
-	atomic_pickup(held);
+	qvn_retake_lock(held);
 	return (qvn_errno_of_call(status));
 }
 

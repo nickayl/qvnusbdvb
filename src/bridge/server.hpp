@@ -34,6 +34,8 @@ struct ServerOptions {
     std::chrono::milliseconds lock_timeout{10'000};
     /// The stream bytes kept for a client that reads late; past them it is disconnected.
     std::size_t stream_backlog = 4U * 1024U * 1024U;
+    /// How long the status of a tuned tuner must keep failing before the session is given up.
+    std::chrono::milliseconds fault_grace{2'000};
 };
 
 /// Serves one tuner on a Unix domain socket.

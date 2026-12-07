@@ -129,6 +129,32 @@ void silent_stream_stops()
     check(rig.counts().completions == 0, "the stop to return with nothing delivered");
 }
 
+/// A blocking USB call must give the global lock up, or the completion it waits for cannot run.
+void control_read_under_a_lock_while_streaming()
+{
+    Rig rig;
+    rig.bridge.pace = 500us;
+    check(qvn_harness_start_stream(rig.harness) == 0, "streaming to start");
+    std::array<std::uint8_t, 4> data{};
+    std::atomic<int> failed = 0;
+    {
+        // A second reader that holds nothing, so that the two kinds of caller meet.
+        const std::jthread other([&] {
+            std::array<std::uint8_t, 4> mine{};
+            for (int round = 0; round < 200; ++round) {
+                failed += qvn_harness_control_read(rig.harness, 0, 0, mine.data(), 4, 1000) != 4;
+            }
+        });
+        for (int round = 0; round < 200; ++round) {
+            failed += qvn_harness_control_read_locked(rig.harness, data.data(), 4) != 4;
+        }
+    }
+    check(failed == 0, "every read to be answered");
+    const std::uint64_t before = rig.counts().completions;
+    check(eventually([&] { return rig.counts().completions > before + 5; }), "the stream to go on afterwards");
+    qvn_harness_stop_stream(rig.harness);
+}
+
 void stalled_stream_recovers()
 {
     Rig rig;
@@ -258,6 +284,7 @@ int main(int argc, char* argv[])
         {"isochronous_stream", started(isochronous_stream)},
         {"silent_stream_stops", started(silent_stream_stops)},
         {"stalled_stream_recovers", started(stalled_stream_recovers)},
+        {"control_read_under_a_lock_while_streaming", started(control_read_under_a_lock_while_streaming)},
         {"removed_while_streaming", started(removed_while_streaming)},
         {"chips_behind_a_removed_device", started(chips_behind_a_removed_device)},
         {"sound_firmware", sound_firmware},

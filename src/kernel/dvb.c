@@ -72,6 +72,13 @@ qvn_tuner_close(struct qvn_tuner *tuner)
 	linux_close(tuner->dvr);
 	linux_close(tuner->demux);
 	linux_close(tuner->frontend);
+	/*
+	 * With nobody holding the frontend its thread ends by itself, and it clears dvb-core's pointer to it
+	 * before it is done. Released now, the device could be freed under the thread, so it is waited for.
+	 * This process binds one device, so every kernel thread is that one.
+	 */
+	if (kthread_wait_all(5000) != 0)
+		printk(KERN_ERR "qvnusbdvb: the frontend thread did not end\n");
 	kfree(tuner);
 }
 

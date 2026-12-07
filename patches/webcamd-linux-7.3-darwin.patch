@@ -173,7 +173,7 @@ index 8e1995d..31011c1 100644
  }
  
 diff --git a/kernel/linux_thread.c b/kernel/linux_thread.c
-index b56260b..5c60721 100644
+index b56260b..783d7ca 100644
 --- a/kernel/linux_thread.c
 +++ b/kernel/linux_thread.c
 @@ -215,7 +215,26 @@ __wait_event_timed(wait_queue_head_t *q, struct timespec *ts)
@@ -203,7 +203,215 @@ index b56260b..5c60721 100644
  
  	q->sleep_count--;
  
-@@ -654,7 +673,9 @@ thread_init(void)
+@@ -495,11 +514,6 @@ complete(struct completion *x)
+ 	atomic_unlock();
+ }
+ 
+-struct funcdata {
+-	threadfn_t *volatile func;
+-	void   *volatile data;
+-};
+-
+ struct thread_wrapper {
+ 	uint32_t stopping;
+ };
+@@ -527,26 +541,58 @@ thread_got_stopping(void)
+ 	return (EINVAL);
+ }
+ 
++/*
++ * Kernel threads are detached and listed while they run. Their handle is a number that is never reused,
++ * so that stopping one that has already ended does nothing, where joining it again would not.
++ */
++struct kernel_thread {
++	struct kernel_thread *next;
++	uintptr_t id;
++	pthread_t pthread;
++	threadfn_t *func;
++	void   *data;
++	struct thread_wrapper wrapper;
++};
++
++static pthread_mutex_t kernel_thread_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t kernel_thread_ended = PTHREAD_COND_INITIALIZER;
++static struct kernel_thread *kernel_threads;
++static uintptr_t kernel_thread_ids;
++
++static struct kernel_thread *
++kernel_thread_find(uintptr_t id)
++{
++	struct kernel_thread *thread;
++
++	for (thread = kernel_threads; thread != NULL; thread = thread->next) {
++		if (thread->id == id)
++			return (thread);
++	}
++	return (NULL);
++}
++
+ static void *
+ kthread_wrapper(void *arg)
+ {
+-	struct funcdata fd = *(struct funcdata *)arg;
+-	struct thread_wrapper wrapper = {0};
++	struct kernel_thread *thread = arg;
++	struct kernel_thread **link;
+ 
+-	pthread_setspecific(wrapper_key, &wrapper);
++	pthread_setspecific(wrapper_key, &thread->wrapper);
+ 
+ 	signal(SIGURG, thread_urg);
+ 
+-	pthread_mutex_lock(&atomic_mutex);
+-	((struct funcdata *)arg)->func = NULL;
+-	pthread_cond_broadcast(&sema_cond);
+-	pthread_mutex_unlock(&atomic_mutex);
+-
+-	fd.func(fd.data);
++	thread->func(thread->data);
+ 
+ 	pthread_setspecific(wrapper_key, NULL);
+ 
+-	pthread_exit(NULL);
++	pthread_mutex_lock(&kernel_thread_lock);
++	for (link = &kernel_threads; *link != thread; link = &(*link)->next)
++		;
++	*link = thread->next;
++	pthread_cond_broadcast(&kernel_thread_ended);
++	pthread_mutex_unlock(&kernel_thread_lock);
++	free(thread);
++	return (NULL);
+ }
+ 
+ void
+@@ -565,39 +611,108 @@ kthread_create(threadfn_t *func, void *data, char *fmt,...)
+ struct task_struct *
+ kthread_run(threadfn_t *func, void *data, char *fmt,...)
+ {
+-	pthread_t ptd;
+-	struct funcdata *fd = malloc(sizeof(*fd));
++	struct kernel_thread *thread = calloc(1, sizeof(*thread));
++	pthread_attr_t attributes;
++	uintptr_t id;
++	int error;
+ 
+-	if (fd == NULL)
++	if (thread == NULL)
+ 		return (ERR_PTR(-ENOMEM));
+-
+-	fd->func = func;
+-	fd->data = data;
+-
+-	if (pthread_create(&ptd, NULL, kthread_wrapper, fd)) {
+-		free(fd);
++	thread->func = func;
++	thread->data = data;
++	pthread_attr_init(&attributes);
++	pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
++
++	/* Listed before it can end, since it needs the same lock to take itself off. */
++	pthread_mutex_lock(&kernel_thread_lock);
++	id = ++kernel_thread_ids;
++	thread->id = id;
++	error = pthread_create(&thread->pthread, &attributes, kthread_wrapper, thread);
++	if (error == 0) {
++		thread->next = kernel_threads;
++		kernel_threads = thread;
++	}
++	pthread_mutex_unlock(&kernel_thread_lock);
++	pthread_attr_destroy(&attributes);
++	if (error != 0) {
++		free(thread);
+ 		return (ERR_PTR(-ENOMEM));
+ 	}
+-	pthread_mutex_lock(&atomic_mutex);
+-	while (fd->func != NULL)
+-		pthread_cond_wait(&sema_cond, &atomic_mutex);
+-	pthread_mutex_unlock(&atomic_mutex);
++	return ((struct task_struct *)id);
++}
++
++/* The caller may hold the global lock, which the thread it waits for needs in order to end. */
++static uint32_t
++kernel_thread_release_global(void)
++{
++	uint32_t held;
++
++	atomic_lock();
++	held = atomic_drop();
++	atomic_unlock();
++	return (held);
++}
+ 
+-	free(fd);
+-	return ((struct task_struct *)ptd);
++static void
++kernel_thread_retake_global(uint32_t held)
++{
++	atomic_lock();
++	atomic_pickup(held);
++	atomic_unlock();
+ }
+ 
+ int
+ kthread_stop(struct task_struct *k)
+ {
+-	pthread_t ptd = (pthread_t)k;
++	struct kernel_thread *thread;
++	uint32_t held = kernel_thread_release_global();
+ 
+-	pthread_kill(ptd, SIGURG);
+-	pthread_join(ptd, NULL);
++	pthread_mutex_lock(&kernel_thread_lock);
++	thread = kernel_thread_find((uintptr_t)k);
++	if (thread != NULL) {
++		thread->wrapper.stopping = 1;
++		pthread_kill(thread->pthread, SIGURG);
++	}
++	while (kernel_thread_find((uintptr_t)k) != NULL) {
++		struct timespec shortly = { 0, 10000000 };
+ 
++		/* A thread asleep on a kernel wait queue looks at the flag when it is woken. */
++		pthread_mutex_unlock(&kernel_thread_lock);
++		atomic_lock();
++		pthread_cond_broadcast(&sema_cond);
++		atomic_unlock();
++		nanosleep(&shortly, NULL);
++		pthread_mutex_lock(&kernel_thread_lock);
++	}
++	pthread_mutex_unlock(&kernel_thread_lock);
++	kernel_thread_retake_global(held);
+ 	return (0);
+ }
+ 
++int
++kthread_wait_all(unsigned int timeout_ms)
++{
++	struct timespec shortly = { 0, 5000000 };
++	uint32_t held = kernel_thread_release_global();
++	unsigned int waited = 0;
++	int running;
++
++	do {
++		atomic_lock();
++		pthread_cond_broadcast(&sema_cond);
++		atomic_unlock();
++		pthread_mutex_lock(&kernel_thread_lock);
++		running = kernel_threads != NULL;
++		pthread_mutex_unlock(&kernel_thread_lock);
++		if (running) {
++			nanosleep(&shortly, NULL);
++			waited += 5;
++		}
++	} while (running && waited < timeout_ms);
++	kernel_thread_retake_global(held);
++	return (running ? -ETIMEDOUT : 0);
++}
++
+ int
+ kthread_should_stop(void)
+ {
+@@ -654,7 +769,9 @@ thread_init(void)
  	pthread_mutexattr_destroy(&mattr);
  
  	pthread_condattr_init(&cattr);
@@ -213,3 +421,16 @@ index b56260b..5c60721 100644
  	pthread_cond_init(&mutex_cond, &cattr);
  	pthread_cond_init(&sema_cond, &cattr);
  	pthread_condattr_destroy(&cattr);
+diff --git a/kernel/linux_thread.h b/kernel/linux_thread.h
+index 6ad2c72..b3a46de 100644
+--- a/kernel/linux_thread.h
++++ b/kernel/linux_thread.h
+@@ -216,6 +216,8 @@ typedef int (threadfn_t)(void *data);
+ struct task_struct *kthread_create(threadfn_t *func, void *data, char *fmt,...);
+ struct task_struct *kthread_run(threadfn_t *func, void *data, char *fmt,...);
+ int	kthread_stop(struct task_struct *k);
++/* Waits until every kernel thread has ended. 0, or -ETIMEDOUT. */
++int	kthread_wait_all(unsigned int timeout_ms);
+ int	kthread_should_stop(void);
+ 
+ int	try_to_freeze(void);

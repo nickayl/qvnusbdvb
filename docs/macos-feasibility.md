@@ -86,6 +86,11 @@ Faults that compiled cleanly and failed, or would have, at run time:
   the line declares an `int`.
 - webcamd's `cancel_delayed_work_sync` left the delay timer armed, which fired into the freed memory of
   `si2157` when the device was released.
+- webcamd's `atomic_drop` keeps one level of the global lock and may run only in its owner. A USB call
+  that waited for a completion deadlocked against it.
+- The frontend thread of `dvb-core` clears the pointer to itself before it has finished, and webcamd
+  joined threads by handle. Releasing a device could free memory under the thread. webcamd's kernel
+  threads are rewritten in the patch, and closing the tuner waits for them.
 - A new host has to call `idr_init_cache`, as webcamd's daemon does, or ID allocator nodes have zero
   size.
 - webcamd's firmware loader answered `-EINVAL` for a missing file; it has been replaced.
@@ -122,7 +127,8 @@ reads.
 | Stream connection | one reply line, then transport packets |
 
 One control connection and one stream connection are served at a time. `no_signal` is said ten seconds
-after a tune without a lock; `failed` when the tuner does not start or stops working. A stream client
+after a tune without a lock; `failed` when the tuner does not start, or its status keeps failing for two
+seconds, or its stream cannot be read. A stream client
 that falls 4 MB behind is disconnected and the tuner goes on. A control client that leaves stops the
 tuner. Unknown fields, wrong types and values out of range are refused with the name of the field, and
 an oversized message ends the connection.
@@ -136,9 +142,9 @@ device to return, although binding the returned device works.
 |---|---|---|
 | 16 transport | the common rules on the simulated device | short reads, time limits, stall, kill against resubmission, removal and return |
 | 4 firmware | the firmware folder | names with folders, empty, oversized and absent files |
-| 13 server | the socket protocol with a scripted tuner | malformed and oversized messages, second clients, slow and vanishing clients, socket files |
+| 14 server | the socket protocol with a scripted tuner | malformed and oversized messages, second clients, slow and vanishing clients, socket files |
 | 8 chip probe | `si2168` and `si2157` on a scripted I2C bus | silent, failing, unknown and absent chips |
-| 14 bridge | `em28xx` register, I2C and URB code | streaming, stall, removal, firmware sound, damaged, missing, truncated |
+| 15 bridge | `em28xx` register, I2C and URB code | streaming, stall, removal, blocking calls under a lock, firmware sound, damaged, missing, truncated |
 | 9 device | probe to socket on a simulated soloHD | refused descriptors, lock, DVB-T and T2, stop, no signal, no firmware, removal and rebinding, isochronous |
 | 3 command line | `probe` and `serve` | refused arguments, no device attached |
 

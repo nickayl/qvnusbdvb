@@ -97,6 +97,7 @@ struct Server::Session {
     Clock::time_point lock_deadline{};
     Clock::time_point next_signal{};
     bool demodulator_answered = false;
+    std::optional<Clock::time_point> failing_since;
     std::uint64_t streamed = 0;
     std::uint64_t discarded = 0;
     std::uint64_t overflows = 0;
@@ -511,6 +512,7 @@ void Server::handle_request(const std::string& line)
     }
     _session->state = State::tuning;
     _session->demodulator_answered = false;
+    _session->failing_since.reset();
     _session->lock_deadline = Clock::now() + _options.lock_timeout;
     _session->next_signal = Clock::now();
     _log.write(LogLevel::info, "tuning {} Hz", request->frequency_hz);
@@ -526,6 +528,15 @@ void Server::follow_tuner()
     const State before = _session->state;
     const auto signal = _tuner.signal();
     const bool late = Clock::now() >= _session->lock_deadline;
+    if (signal || signal.error() != TunerError::failed) {
+        _session->failing_since.reset();
+    }
+    else if (!_session->failing_since) {
+        _session->failing_since = Clock::now();
+        _log.write(LogLevel::warn, "the tuner did not answer its status");
+    }
+    // One command that times out on a busy machine is not a broken tuner.
+    const bool broken = _session->failing_since && Clock::now() - *_session->failing_since >= _options.fault_grace;
     if (signal) {
         _session->demodulator_answered = true;
         if (*signal == Signal::locked) {
@@ -542,7 +553,7 @@ void Server::follow_tuner()
     else if (signal.error() == TunerError::removed) {
         _session->state = State::removed;
     }
-    else if (signal.error() == TunerError::failed || (late && !_session->demodulator_answered)) {
+    else if (broken || (late && !_session->demodulator_answered)) {
         // A demodulator that never started is a fault of the tuner, not an empty channel.
         _session->state = State::failed;
     }

@@ -69,7 +69,8 @@ if(BUILD_TESTING)
         reads_a_file refuses_names_with_folders refuses_unusable_files absent_files_and_folders)
     qvn_cases(server qvnusbdvb_server_tests
         openings refused_requests refused_tunes oversized_message tune_lock_and_stream no_signal_then_lock_then_loss
-        tuner_that_does_not_start removal reading_that_fails slow_stream_client client_that_leaves silent_connections socket_files)
+        tuner_that_does_not_start removal reading_that_fails
+        passing_and_lasting_status_faults slow_stream_client client_that_leaves silent_connections socket_files)
 endif()
 
 if(NOT APPLE)
@@ -153,7 +154,8 @@ if(BUILD_TESTING)
     qvn_cases(probe qvnusbdvb_tests claims_solohd ignores_strangers empty_bus silent_demodulator failing_demodulator
         unknown_demodulator demodulator_alone both_chips)
     qvn_cases(bridge qvnusbdvb_bridge_tests registers control_faults bulk_stream isochronous_stream silent_stream_stops
-        stalled_stream_recovers removed_while_streaming chips_behind_a_removed_device sound_firmware damaged_firmware
+        stalled_stream_recovers control_read_under_a_lock_while_streaming removed_while_streaming
+        chips_behind_a_removed_device sound_firmware damaged_firmware
         missing_firmware no_firmware_folder truncated_firmware firmware_that_is_a_folder)
     qvn_cases(device qvnusbdvb_device_tests binds_from_descriptors refused_devices tunes_locks_and_streams no_signal
         demodulator_without_firmware removed_while_streaming removed_while_idle_and_released_while_streaming

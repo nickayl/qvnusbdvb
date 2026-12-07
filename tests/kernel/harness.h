@@ -54,6 +54,14 @@ int qvn_harness_write_register(struct qvn_harness *harness, uint16_t reg, uint8_
 int qvn_harness_control_read(struct qvn_harness *harness, uint8_t request, uint16_t index, uint8_t *data,
     uint16_t length, uint32_t timeout_ms);
 
+/**
+ * Makes a vendor read while holding the lock spin_lock maps to, twice nested, as a driver does when it
+ * reads a register under its own lock. The completions of a running stream need that lock too.
+ *
+ * @return What usb_control_msg answers.
+ */
+int qvn_harness_control_read_locked(struct qvn_harness *harness, uint8_t *data, uint16_t length);
+
 /** Reads with a control URB and waits for its completion. @return The URB status. */
 int qvn_harness_control_urb(struct qvn_harness *harness, uint16_t reg, uint8_t *data, uint16_t length, uint32_t *actual);
 

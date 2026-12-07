@@ -15,6 +15,7 @@
 
 #include <chrono>
 #include <memory>
+#include <print>
 #include <string>
 #include <thread>
 #include <vector>
@@ -85,6 +86,11 @@ private:
     std::optional<std::uint32_t> _next;
 };
 
+std::string describe(const std::expected<Signal, TunerError>& reception)
+{
+    return reception ? "signal " + std::to_string(static_cast<int>(*reception)) : "error " + std::to_string(static_cast<int>(reception.error()));
+}
+
 /// Calls until a condition holds, at most for ten seconds.
 bool eventually(const std::function<bool()>& condition)
 {
@@ -100,7 +106,15 @@ bool eventually(const std::function<bool()>& condition)
 
 bool locks(KernelTuner& tuner)
 {
-    return eventually([&] { return tuner.signal() == Signal::locked; });
+    std::expected<Signal, TunerError> last = Signal::none;
+    const bool locked = eventually([&] {
+        last = tuner.signal();
+        return last == Signal::locked;
+    });
+    if (!locked) {
+        std::println(stderr, "no lock; the tuner last answered {}", describe(last));
+    }
+    return locked;
 }
 
 /// Reads until enough packets have arrived or ten seconds pass.
@@ -206,8 +220,13 @@ void no_signal()
     check(eventually([&] { return (*tuner)->signal() == Signal::none; }), "a demodulator that answers without a lock");
     std::this_thread::sleep_for(200ms);
     std::vector<std::uint8_t> buffer(188 * 348);
-    check((*tuner)->signal() == Signal::none && (*tuner)->read(buffer).value_or(qvn::bridge::TunerData{.length = 1}).length == 0,
-          "still no signal and no data");
+    // A single status read may find the demodulator busy, so the answer is awaited.
+    std::expected<Signal, TunerError> reception = Signal::locked;
+    static_cast<void>(eventually([&] { return (reception = (*tuner)->signal()) == Signal::none; }));
+    const auto data = (*tuner)->read(buffer);
+    check(reception == Signal::none, std::string("still no signal, got ") + describe(reception));
+    check(data && data->length == 0, data ? "no data, got " + std::to_string(data->length) + " bytes"
+                                          : "a read that succeeds, got error " + std::to_string(static_cast<int>(data.error())));
     stick.demodulator.locked = true;
     stick.bridge.no_signal = false;
     check(locks(**tuner), "the lock when the signal arrives");

@@ -90,6 +90,21 @@ qvn_harness_control_read(struct qvn_harness *harness, uint8_t request, uint16_t 
 	    USB_DIR_IN | USB_TYPE_VENDOR | USB_RECIP_DEVICE, 0, index, data, length, timeout_ms));
 }
 
+int
+qvn_harness_control_read_locked(struct qvn_harness *harness, uint8_t *data, uint16_t length)
+{
+	unsigned long outer;
+	unsigned long inner;
+	int result;
+
+	spin_lock_irqsave(&harness->dev.slock, outer);
+	spin_lock_irqsave(&harness->dev.slock, inner);
+	result = qvn_harness_control_read(harness, 0, 0, data, length, 1000);
+	spin_unlock_irqrestore(&harness->dev.slock, inner);
+	spin_unlock_irqrestore(&harness->dev.slock, outer);
+	return (result);
+}
+
 static void
 qvn_harness_control_done(struct urb *urb)
 {
