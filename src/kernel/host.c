@@ -70,6 +70,13 @@ check_signal(void)
 	return (thread_got_stopping() == 0);
 }
 
+/* webcamd's file layer asks for it to map memory into a CUSE client, which cannot happen here. */
+struct cdev_handle *
+get_current_cdev_handle(void)
+{
+	return (NULL);
+}
+
 /* There is no device node to poll. */
 void
 poll_wakeup_internal(void)

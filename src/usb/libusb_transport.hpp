@@ -31,6 +31,8 @@ public:
 
     ~LibusbTransport() override;
 
+    [[nodiscard]] qvn_usb_status describe(qvn_usb_description& description) override;
+
 private:
     /// What libusb needs for one transfer under way.
     struct Pending {

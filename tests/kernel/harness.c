@@ -13,6 +13,7 @@
 
 struct qvn_harness {
 	struct em28xx dev;
+	struct qvn_usb_node *node;
 	struct qvn_stream_counts counts;
 };
 
@@ -25,11 +26,19 @@ qvn_harness_open(struct qvn_usb_transport *transport, int bulk)
 	if (harness == NULL)
 		return (NULL);
 	dev = &harness->dev;
-	dev->intf = qvn_usb_interface_create(transport, USB_SPEED_HIGH);
-	if (dev->intf == NULL) {
+	{
+		const struct qvn_usb_description description = {
+			.speed = QVN_USB_SPEED_HIGH,
+			.alternate_count = 1,
+		};
+
+		harness->node = qvn_usb_node_create(transport, &description);
+	}
+	if (harness->node == NULL) {
 		kfree(harness);
 		return (NULL);
 	}
+	dev->intf = qvn_usb_node_interface(harness->node, 0);
 	dev->chip_id = CHIP_ID_EM28178;
 	dev->ts = PRIMARY_TS;
 	dev->mode = EM28XX_DIGITAL_MODE;
@@ -55,7 +64,7 @@ qvn_harness_close(struct qvn_harness *harness)
 {
 	if (harness == NULL)
 		return;
-	qvn_usb_interface_destroy(harness->dev.intf);
+	qvn_usb_node_destroy(harness->node);
 	kfree(harness);
 }
 

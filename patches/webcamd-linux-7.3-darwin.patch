@@ -147,6 +147,31 @@ index 5f0bb64..a8d5485 100644
  
  	struct kref refcount;
  };
+diff --git a/kernel/linux_task.c b/kernel/linux_task.c
+index 8e1995d..31011c1 100644
+--- a/kernel/linux_task.c
++++ b/kernel/linux_task.c
+@@ -157,14 +157,18 @@ flush_workqueue(struct workqueue_struct *wq)
+ void
+ cancel_delayed_work(struct delayed_work *_work)
+ {
++	/* Work that is still waiting for its delay lives in the timer. */
++	del_timer(&_work->timer);
+ 	cancel_work(&_work->work);
+ }
+ 
+ void
+ cancel_delayed_work_sync(struct delayed_work *_work)
+ {
+-	cancel_work(&_work->work);
+-
++	del_timer_sync(&_work->timer);
++	cancel_work_sync(&_work->work);
++	/* A function that was running may have armed the timer again. */
++	del_timer_sync(&_work->timer);
+ 	cancel_work_sync(&_work->work);
+ }
+ 
 diff --git a/kernel/linux_thread.c b/kernel/linux_thread.c
 index b56260b..5c60721 100644
 --- a/kernel/linux_thread.c

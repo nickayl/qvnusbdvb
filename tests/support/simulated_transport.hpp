@@ -38,7 +38,10 @@ class SimulatedTransport final : public UsbTransport {
 public:
     /// @param log Where refusals and anomalies are written.
     /// @param peripheral What answers. It must outlive the transport.
-    SimulatedTransport(const Log& log, Peripheral& peripheral);
+    /// @param description The descriptors the device shows.
+    SimulatedTransport(const Log& log, Peripheral& peripheral, const qvn_usb_description& description = {});
+
+    [[nodiscard]] qvn_usb_status describe(qvn_usb_description& description) override;
 
     ~SimulatedTransport() override;
 
@@ -69,6 +72,7 @@ private:
     void run(const std::stop_token& stop);
 
     Peripheral& _peripheral;
+    const qvn_usb_description _description;
     mutable std::mutex _device_lock;
     std::condition_variable_any _work;
     std::deque<Pending> _pending;

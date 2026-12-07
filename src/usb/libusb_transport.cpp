@@ -199,6 +199,67 @@ void LibusbTransport::complete(Pending& pending)
     finish(transfer, status, actual);
 }
 
+qvn_usb_status LibusbTransport::describe(qvn_usb_description& description)
+{
+    description = {};
+    libusb_device* const device = libusb_get_device(_device);
+    libusb_device_descriptor descriptor{};
+    if (const int error = libusb_get_device_descriptor(device, &descriptor); error != LIBUSB_SUCCESS) {
+        return status_of_error(error, "libusb_get_device_descriptor");
+    }
+    libusb_config_descriptor* config = nullptr;
+    if (const int error = libusb_get_active_config_descriptor(device, &config); error != LIBUSB_SUCCESS) {
+        return status_of_error(error, "libusb_get_active_config_descriptor");
+    }
+    const std::unique_ptr<libusb_config_descriptor, void (*)(libusb_config_descriptor*)> owned(config, libusb_free_config_descriptor);
+
+    description.vendor = descriptor.idVendor;
+    description.product = descriptor.idProduct;
+    description.release = descriptor.bcdDevice;
+    description.device_class = descriptor.bDeviceClass;
+    switch (libusb_get_device_speed(device)) {
+    case LIBUSB_SPEED_LOW: description.speed = QVN_USB_SPEED_LOW; break;
+    case LIBUSB_SPEED_FULL: description.speed = QVN_USB_SPEED_FULL; break;
+    case LIBUSB_SPEED_HIGH: description.speed = QVN_USB_SPEED_HIGH; break;
+    case LIBUSB_SPEED_SUPER:
+    case LIBUSB_SPEED_SUPER_PLUS:
+    case LIBUSB_SPEED_SUPER_PLUS_X2: description.speed = QVN_USB_SPEED_SUPER; break;
+    default: description.speed = QVN_USB_SPEED_UNKNOWN; break;
+    }
+    const auto text = [this](std::uint8_t index, std::span<char> out) {
+        // A device without the string, or one that does not answer, keeps an empty one.
+        if (index != 0 && libusb_get_string_descriptor_ascii(_device, index, reinterpret_cast<unsigned char*>(out.data()),
+                                                             static_cast<int>(out.size() - 1)) < 0) {
+            log().write(LogLevel::debug, "string descriptor {} cannot be read", index);
+            out[0] = '\0';
+        }
+    };
+    text(descriptor.iManufacturer, description.manufacturer);
+    text(descriptor.iProduct, description.product_name);
+
+    for (const libusb_interface& interface_ : std::span(config->interface, config->bNumInterfaces)) {
+        for (const libusb_interface_descriptor& setting : std::span(interface_.altsetting, static_cast<std::size_t>(interface_.num_altsetting))) {
+            if (description.alternate_count == QVN_USB_MAX_ALTERNATES || setting.bNumEndpoints > QVN_USB_MAX_ENDPOINTS
+                || setting.bInterfaceNumber >= QVN_USB_MAX_INTERFACES) {
+                log().write(LogLevel::error, "the device has more interfaces, settings or endpoints than can be described");
+                return QVN_USB_FAILED;
+            }
+            qvn_usb_alternate& alternate = description.alternates[description.alternate_count++];
+            alternate.interface_number = setting.bInterfaceNumber;
+            alternate.alternate = setting.bAlternateSetting;
+            alternate.interface_class = setting.bInterfaceClass;
+            alternate.interface_subclass = setting.bInterfaceSubClass;
+            alternate.interface_protocol = setting.bInterfaceProtocol;
+            alternate.endpoint_count = setting.bNumEndpoints;
+            for (std::size_t index = 0; index < setting.bNumEndpoints; ++index) {
+                const libusb_endpoint_descriptor& endpoint = setting.endpoint[index];
+                alternate.endpoints[index] = {endpoint.bEndpointAddress, endpoint.bmAttributes, endpoint.wMaxPacketSize, endpoint.bInterval};
+            }
+        }
+    }
+    return QVN_USB_OK;
+}
+
 qvn_usb_status LibusbTransport::select_alternate(std::uint8_t interface_number, std::uint8_t alternate)
 {
     return status_of_error(libusb_set_interface_alt_setting(_device, interface_number, alternate), "libusb_set_interface_alt_setting");

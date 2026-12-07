@@ -22,10 +22,15 @@ struct qvn_urb {
 	struct qvn_usb_iso_packet *packets;
 };
 
-/* A device made for one transport, with the single interface em28xx drives. */
+/* A device made for one transport, with its interfaces, settings and endpoints in one block. */
 struct qvn_usb_node {
 	struct usb_device device;
-	struct usb_interface interface;
+	struct usb_config config;
+	struct usb_interface interfaces[QVN_USB_MAX_INTERFACES];
+	struct usb_host_interface settings[QVN_USB_MAX_ALTERNATES];
+	struct usb_host_endpoint endpoints[QVN_USB_MAX_ALTERNATES][QVN_USB_MAX_ENDPOINTS];
+	char manufacturer[64];
+	char product[64];
 };
 
 static struct qvn_usb_transport *
@@ -34,27 +39,149 @@ qvn_transport_of(struct usb_device *dev)
 	return ((struct qvn_usb_transport *)dev->bsd_udev);
 }
 
-struct usb_interface *
-qvn_usb_interface_create(struct qvn_usb_transport *transport, uint8_t speed)
+static uint8_t
+qvn_kernel_speed(enum qvn_usb_speed speed)
 {
-	struct qvn_usb_node *node = kzalloc(sizeof(*node), GFP_KERNEL);
+	switch (speed) {
+	case QVN_USB_SPEED_LOW:
+		return (USB_SPEED_LOW);
+	case QVN_USB_SPEED_FULL:
+		return (USB_SPEED_FULL);
+	case QVN_USB_SPEED_HIGH:
+		return (USB_SPEED_HIGH);
+	case QVN_USB_SPEED_SUPER:
+		return (USB_SPEED_SUPER);
+	case QVN_USB_SPEED_UNKNOWN:
+		break;
+	}
+	return (USB_SPEED_UNKNOWN);
+}
 
+/* Within the limits, and with the settings of one interface next to each other. */
+static int
+qvn_usb_description_fits(const struct qvn_usb_description *description)
+{
+	uint32_t seen = 0;
+	int i;
+
+	if (description->alternate_count > QVN_USB_MAX_ALTERNATES)
+		return (0);
+	for (i = 0; i < description->alternate_count; i++) {
+		const struct qvn_usb_alternate *setting = &description->alternates[i];
+
+		if (setting->interface_number >= QVN_USB_MAX_INTERFACES || setting->endpoint_count > QVN_USB_MAX_ENDPOINTS)
+			return (0);
+		if (i == 0 || setting->interface_number != description->alternates[i - 1].interface_number) {
+			if (seen & (1U << setting->interface_number))
+				return (0);
+			seen |= 1U << setting->interface_number;
+		}
+	}
+	return (1);
+}
+
+struct qvn_usb_node *
+qvn_usb_node_create(struct qvn_usb_transport *transport, const struct qvn_usb_description *description)
+{
+	struct qvn_usb_node *node;
+	int i;
+	int e;
+
+	if (!qvn_usb_description_fits(description)) {
+		printk(KERN_ERR "qvnusbdvb: the description of the device cannot be used\n");
+		return (NULL);
+	}
+	node = kzalloc(sizeof(*node), GFP_KERNEL);
 	if (node == NULL)
 		return (NULL);
 	node->device.bsd_udev = (struct libusb20_device *)transport;
-	node->device.speed = speed;
+	node->device.speed = qvn_kernel_speed(description->speed);
 	node->device.devnum = 1;
-	node->interface.usb_dev = &node->device;
-	node->interface.dev.parent = &node->device.dev;
-	dev_set_name(&node->interface.dev, "qvnusbdvb");
-	return (&node->interface);
+	node->device.descriptor.idVendor = description->vendor;
+	node->device.descriptor.idProduct = description->product;
+	node->device.descriptor.bcdDevice = description->release;
+	node->device.descriptor.bDeviceClass = description->device_class;
+	strlcpy(node->manufacturer, description->manufacturer, sizeof(node->manufacturer));
+	strlcpy(node->product, description->product_name, sizeof(node->product));
+	node->device.manufacturer = node->manufacturer;
+	node->device.product = node->product;
+	node->device.config = &node->config;
+	node->device.actconfig = &node->config;
+	dev_set_name(&node->device.dev, "qvn-usb");
+
+	for (i = 0; i < description->alternate_count; i++) {
+		const struct qvn_usb_alternate *from = &description->alternates[i];
+		struct usb_interface *intf = &node->interfaces[from->interface_number];
+		struct usb_host_interface *setting = &node->settings[i];
+
+		if (intf->num_altsetting == 0) {
+			intf->usb_dev = &node->device;
+			intf->dev.parent = &node->device.dev;
+			dev_set_name(&intf->dev, "qvn-usb:1.%u", from->interface_number);
+			intf->altsetting = setting;
+			intf->cur_altsetting = setting;
+			node->config.interface[node->config.desc.bNumInterfaces++] = intf;
+		}
+		intf->num_altsetting++;
+		setting->desc.bInterfaceNumber = from->interface_number;
+		setting->desc.bAlternateSetting = from->alternate;
+		setting->desc.bInterfaceClass = from->interface_class;
+		setting->desc.bInterfaceSubClass = from->interface_subclass;
+		setting->desc.bInterfaceProtocol = from->interface_protocol;
+		setting->desc.bNumEndpoints = from->endpoint_count;
+		setting->endpoint = node->endpoints[i];
+		for (e = 0; e < from->endpoint_count; e++) {
+			struct usb_endpoint_descriptor *to = &node->endpoints[i][e].desc;
+
+			to->bLength = USB_DT_ENDPOINT_SIZE;
+			to->bEndpointAddress = from->endpoints[e].address;
+			to->bmAttributes = from->endpoints[e].attributes;
+			to->wMaxPacketSize = from->endpoints[e].max_packet_size;
+			to->bInterval = from->endpoints[e].interval;
+		}
+	}
+	return (node);
+}
+
+struct usb_device *
+qvn_usb_node_device(struct qvn_usb_node *node)
+{
+	return (&node->device);
+}
+
+struct usb_interface *
+qvn_usb_node_interface(struct qvn_usb_node *node, int index)
+{
+	return (index < node->config.desc.bNumInterfaces ? node->config.interface[index] : NULL);
 }
 
 void
-qvn_usb_interface_destroy(struct usb_interface *intf)
+qvn_usb_node_destroy(struct qvn_usb_node *node)
 {
-	if (intf != NULL)
-		kfree(container_of(intf, struct qvn_usb_node, interface));
+	kfree(node);
+}
+
+const struct usb_driver *
+qvn_usb_match(uint16_t vendor, uint16_t product, const struct usb_device_id **match)
+{
+	const struct usb_driver *driver;
+	const struct usb_device_id *id;
+	const struct usb_driver *found = NULL;
+
+	atomic_lock();
+	LIST_FOREACH(driver, &qvn_usb_drivers, linux_driver_list) {
+		/* A table ends with an entry that asks to match nothing. */
+		for (id = driver->id_table; id != NULL && id->match_flags != 0; id++) {
+			if ((id->match_flags & USB_DEVICE_ID_MATCH_DEVICE) == USB_DEVICE_ID_MATCH_DEVICE &&
+			    id->idVendor == vendor && id->idProduct == product) {
+				found = driver;
+				if (match != NULL)
+					*match = id;
+			}
+		}
+	}
+	atomic_unlock();
+	return (found);
 }
 
 int
@@ -78,21 +205,9 @@ usb_deregister(struct usb_driver *drv)
 const char *
 qvn_usb_driver_for(uint16_t vendor, uint16_t product)
 {
-	const struct usb_driver *driver;
-	const struct usb_device_id *id;
-	const char *name = NULL;
+	const struct usb_driver *driver = qvn_usb_match(vendor, product, NULL);
 
-	atomic_lock();
-	LIST_FOREACH(driver, &qvn_usb_drivers, linux_driver_list) {
-		/* A table ends with an entry that asks to match nothing. */
-		for (id = driver->id_table; id != NULL && id->match_flags != 0; id++) {
-			if ((id->match_flags & USB_DEVICE_ID_MATCH_DEVICE) == USB_DEVICE_ID_MATCH_DEVICE &&
-			    id->idVendor == vendor && id->idProduct == product)
-				name = driver->name;
-		}
-	}
-	atomic_unlock();
-	return (name);
+	return (driver == NULL ? NULL : driver->name);
 }
 
 /* The errno a call answers when it cannot be carried out. */

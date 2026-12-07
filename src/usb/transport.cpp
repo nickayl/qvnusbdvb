@@ -28,6 +28,14 @@ bool UsbTransport::on_completion_thread() const noexcept
     return std::this_thread::get_id() == _completions.get_id();
 }
 
+qvn_usb_status UsbTransport::noted(qvn_usb_status status) noexcept
+{
+    if (status == QVN_USB_DISCONNECTED && !_removed.exchange(true)) {
+        _log.write(LogLevel::info, "the device is gone");
+    }
+    return status;
+}
+
 bool UsbTransport::may_block(const char* call) const
 {
     if (on_completion_thread()) {
@@ -60,7 +68,7 @@ qvn_usb_status UsbTransport::submit(const std::shared_ptr<Transfer>& transfer, c
         transfer->_state = Transfer::State::in_flight;
         _active.insert(transfer);
     }
-    const qvn_usb_status status = start(*transfer);
+    const qvn_usb_status status = noted(start(*transfer));
     if (status != QVN_USB_OK) {
         const std::lock_guard lock(_lock);
         transfer->_state = Transfer::State::idle;
@@ -105,7 +113,7 @@ void UsbTransport::finish(Transfer& transfer, qvn_usb_status status, std::uint32
         return;
     }
     transfer._state = Transfer::State::queued;
-    _finished.push_back({transfer.shared_from_this(), status, actual_length});
+    _finished.push_back({transfer.shared_from_this(), noted(status), actual_length});
     _changed.notify_all();
 }
 
@@ -173,7 +181,7 @@ qvn_usb_status UsbTransport::set_interface(std::uint8_t interface_number, std::u
         return QVN_USB_REFUSED;
     }
     const std::lock_guard gate(_gate);
-    return select_alternate(interface_number, alternate);
+    return noted(select_alternate(interface_number, alternate));
 }
 
 qvn_usb_status UsbTransport::clear_halt(std::uint8_t endpoint)
@@ -182,7 +190,7 @@ qvn_usb_status UsbTransport::clear_halt(std::uint8_t endpoint)
         return QVN_USB_REFUSED;
     }
     const std::lock_guard gate(_gate);
-    return reset_halt(endpoint);
+    return noted(reset_halt(endpoint));
 }
 
 void UsbTransport::shut_down() noexcept

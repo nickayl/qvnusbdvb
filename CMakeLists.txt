@@ -19,11 +19,19 @@ find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(libusb REQUIRED IMPORTED_TARGET libusb-1.0>=1.0.30)
 
-# The transport and the firmware folder are portable.
+include(FetchContent)
+FetchContent_Declare(nlohmann_json
+    URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+    URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
+    SYSTEM)
+FetchContent_MakeAvailable(nlohmann_json)
+
+# The transport, the firmware folder and the socket bridge are portable.
 add_library(qvnhost STATIC
-    src/firmware/directory.cpp src/usb/libusb_transport.cpp src/usb/port.cpp src/usb/transport.cpp src/usb_bus.cpp)
+    src/bridge/server.cpp src/firmware/directory.cpp src/usb/libusb_transport.cpp src/usb/port.cpp
+    src/usb/transport.cpp src/usb_bus.cpp)
 target_include_directories(qvnhost PUBLIC include src)
-target_link_libraries(qvnhost PUBLIC PkgConfig::libusb Threads::Threads)
+target_link_libraries(qvnhost PUBLIC PkgConfig::libusb Threads::Threads PRIVATE nlohmann_json::nlohmann_json)
 
 add_library(qvnsimulation STATIC tests/support/simulated_transport.cpp)
 target_include_directories(qvnsimulation PUBLIC tests)
@@ -33,30 +41,35 @@ add_executable(qvnusbdvb_transport_tests tests/transport_tests.cpp)
 target_link_libraries(qvnusbdvb_transport_tests PRIVATE qvnsimulation)
 add_executable(qvnusbdvb_firmware_tests tests/firmware_tests.cpp)
 target_link_libraries(qvnusbdvb_firmware_tests PRIVATE qvnsimulation)
+add_executable(qvnusbdvb_server_tests tests/server_tests.cpp)
+target_link_libraries(qvnusbdvb_server_tests PRIVATE qvnsimulation nlohmann_json::nlohmann_json)
 
 set(own_warnings -Wall -Wextra -Wpedantic -Werror)
-foreach(target qvnhost qvnsimulation qvnusbdvb_transport_tests qvnusbdvb_firmware_tests)
+foreach(target qvnhost qvnsimulation qvnusbdvb_transport_tests qvnusbdvb_firmware_tests qvnusbdvb_server_tests)
     target_compile_options(${target} PRIVATE ${own_warnings})
 endforeach()
 
 include(CTest)
 
-# Registers each case of a test program.
-function(qvn_cases program)
+# Registers each case of a test program as <suite>.<case>.
+function(qvn_cases suite program)
     foreach(case IN LISTS ARGN)
-        add_test(NAME ${case} COMMAND ${program} ${case})
-        set_tests_properties(${case} PROPERTIES TIMEOUT 60)
+        add_test(NAME ${suite}.${case} COMMAND ${program} ${case})
+        set_tests_properties(${suite}.${case} PROPERTIES TIMEOUT 60)
     endforeach()
 endfunction()
 
 if(BUILD_TESTING)
-    qvn_cases(qvnusbdvb_transport_tests
+    qvn_cases(transport qvnusbdvb_transport_tests
         control_round_trip short_read silent_control_times_out completions_on_their_own_thread resubmission_keeps_order
         blocking_calls_refused_in_completion kill_waits_for_the_completion kill_stops_a_resubmitting_transfer busy_transfer
         endpoint_stall removal_and_return destruction_with_transfers_under_way released_inside_its_completion
         isochronous_packets many_threads libusb_refuses_an_absent_device)
-    qvn_cases(qvnusbdvb_firmware_tests
+    qvn_cases(firmware qvnusbdvb_firmware_tests
         reads_a_file refuses_names_with_folders refuses_unusable_files absent_files_and_folders)
+    qvn_cases(server qvnusbdvb_server_tests
+        openings refused_requests refused_tunes oversized_message tune_lock_and_stream no_signal_then_lock_then_loss
+        tuner_that_does_not_start removal reading_that_fails slow_stream_client client_that_leaves silent_connections socket_files)
 endif()
 
 if(NOT APPLE)
@@ -93,7 +106,7 @@ set(driver_sources
     ${media}/dvb-core/dvbdev.c)
 
 set(shim_sources)
-foreach(part defs func i2c i2c_mux idr mod_param radix section struct task thread timer xarray)
+foreach(part defs file func i2c i2c_mux idr mod_param radix section struct task thread timer xarray)
     list(APPEND shim_sources ${webcamd}/kernel/linux_${part}.c)
 endforeach()
 # The shim still defines class_create with its old arguments.
@@ -116,30 +129,38 @@ target_compile_options(qvnkernelside INTERFACE
 
 # Object libraries, so that the module init entries of every driver reach the executable.
 add_library(qvnkernel OBJECT ${driver_sources} ${shim_sources}
-    src/kernel/firmware.c src/kernel/host.c src/kernel/usb_core.c)
+    src/kernel/binding.c src/kernel/dvb.c src/kernel/firmware.c src/kernel/host.c src/kernel/usb_core.c)
 target_link_libraries(qvnkernel PRIVATE qvnkernelside)
 target_include_directories(qvnkernel INTERFACE include)
 add_library(qvnharness OBJECT tests/kernel/harness.c tests/kernel/solohd_chips.c)
 target_link_libraries(qvnharness PRIVATE qvnkernelside)
 target_include_directories(qvnharness PRIVATE tests/kernel INTERFACE tests/kernel)
 
-add_executable(qvnusbdvb src/main.cpp)
+add_executable(qvnusbdvb src/main.cpp src/kernel_tuner.cpp)
 target_link_libraries(qvnusbdvb PRIVATE qvnkernel qvnhost)
 add_executable(qvnusbdvb_tests tests/probe_tests.cpp)
 target_include_directories(qvnusbdvb_tests PRIVATE tests)
 target_link_libraries(qvnusbdvb_tests PRIVATE qvnharness qvnkernel qvnhost)
 add_executable(qvnusbdvb_bridge_tests tests/kernel/bridge_tests.cpp)
 target_link_libraries(qvnusbdvb_bridge_tests PRIVATE qvnharness qvnkernel qvnsimulation)
-foreach(target qvnusbdvb qvnusbdvb_tests qvnusbdvb_bridge_tests)
+add_executable(qvnusbdvb_device_tests tests/kernel/device_tests.cpp src/kernel_tuner.cpp)
+target_link_libraries(qvnusbdvb_device_tests PRIVATE qvnkernel qvnsimulation nlohmann_json::nlohmann_json)
+foreach(target qvnusbdvb qvnusbdvb_tests qvnusbdvb_bridge_tests qvnusbdvb_device_tests)
     target_compile_options(${target} PRIVATE ${own_warnings})
 endforeach()
 
 if(BUILD_TESTING)
-    qvn_cases(qvnusbdvb_tests claims_solohd ignores_strangers empty_bus silent_demodulator failing_demodulator
+    qvn_cases(probe qvnusbdvb_tests claims_solohd ignores_strangers empty_bus silent_demodulator failing_demodulator
         unknown_demodulator demodulator_alone both_chips)
-    qvn_cases(qvnusbdvb_bridge_tests registers control_faults bulk_stream isochronous_stream silent_stream_stops
+    qvn_cases(bridge qvnusbdvb_bridge_tests registers control_faults bulk_stream isochronous_stream silent_stream_stops
         stalled_stream_recovers removed_while_streaming chips_behind_a_removed_device sound_firmware damaged_firmware
         missing_firmware no_firmware_folder truncated_firmware firmware_that_is_a_folder)
+    qvn_cases(device qvnusbdvb_device_tests binds_from_descriptors refused_devices tunes_locks_and_streams no_signal
+        demodulator_without_firmware removed_while_streaming removed_while_idle_and_released_while_streaming
+        isochronous_device through_the_socket)
+    # No tuner is attached to a machine that builds this.
+    add_test(NAME serve_without_a_device COMMAND qvnusbdvb serve --socket /tmp/qvnusbdvb-none.sock)
+    set_tests_properties(serve_without_a_device PROPERTIES PASS_REGULAR_EXPRESSION "no supported tuner is attached" TIMEOUT 30)
     add_test(NAME probe_usage COMMAND qvnusbdvb probe --log loud)
     set_tests_properties(probe_usage PROPERTIES WILL_FAIL TRUE TIMEOUT 30)
     add_test(NAME probe_refuses_a_missing_firmware_folder COMMAND qvnusbdvb probe --firmware ${CMAKE_BINARY_DIR}/nowhere)

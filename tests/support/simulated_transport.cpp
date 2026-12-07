@@ -6,9 +6,10 @@
 
 namespace qvn::testing {
 
-SimulatedTransport::SimulatedTransport(const Log& log, Peripheral& peripheral) :
+SimulatedTransport::SimulatedTransport(const Log& log, Peripheral& peripheral, const qvn_usb_description& description) :
     UsbTransport(log),
     _peripheral(peripheral),
+    _description(description),
     _device([this](const std::stop_token& stop) { run(stop); })
 {
 }
@@ -18,6 +19,16 @@ SimulatedTransport::~SimulatedTransport()
     shut_down();
     _device.request_stop();
     _device.join();
+}
+
+qvn_usb_status SimulatedTransport::describe(qvn_usb_description& description)
+{
+    const std::lock_guard lock(_device_lock);
+    if (_unplugged) {
+        return QVN_USB_DISCONNECTED;
+    }
+    description = _description;
+    return QVN_USB_OK;
 }
 
 void SimulatedTransport::unplug()

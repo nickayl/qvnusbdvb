@@ -8,6 +8,7 @@
 
 #include <qvnusbdvb/usb.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -94,6 +95,14 @@ public:
     /// @return True on the thread that runs completions.
     [[nodiscard]] bool on_completion_thread() const noexcept;
 
+    /// @return True once a transfer or a request has found the device gone.
+    [[nodiscard]] bool removed() const noexcept { return _removed; }
+
+    /// Reads the descriptors of the device.
+    /// @param description Receives them, zeroed first.
+    /// @return QVN_USB_OK; QVN_USB_FAILED when the device has more than a description holds.
+    [[nodiscard]] virtual qvn_usb_status describe(qvn_usb_description& description) = 0;
+
 protected:
     /// @param log Where refusals and anomalies are written. It must outlive the transport.
     explicit UsbTransport(const Log& log);
@@ -139,6 +148,7 @@ private:
 
     void run_completions(const std::stop_token& stop);
     [[nodiscard]] bool may_block(const char* call) const;
+    [[nodiscard]] qvn_usb_status noted(qvn_usb_status status) noexcept;
 
     const Log& _log;
     // Serialises start() and abort(), so that no cancellation can overtake the start it belongs to.
@@ -149,6 +159,7 @@ private:
     std::deque<Finished> _finished;
     const Transfer* _running = nullptr;
     bool _closed = false;
+    std::atomic<bool> _removed = false;
     std::jthread _completions;
 };
 

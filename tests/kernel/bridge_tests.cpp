@@ -2,6 +2,7 @@
 /// @file
 /// em28xx, si2168 and the Linux USB calls on a simulated EM28178 bridge. One case per argument.
 
+#include "em28178.hpp"
 #include "harness.h"
 
 #include "support/check.hpp"
@@ -15,18 +16,19 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <map>
 #include <memory>
 #include <string>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 using namespace std::chrono_literals;
 using qvn::testing::check;
-using qvn::testing::Chip;
-using qvn::testing::Peripheral;
+using qvn::testing::command_crc;
+using qvn::testing::demodulator_firmware;
+using qvn::testing::Em28178;
+using qvn::testing::FirmwareFolder;
+using qvn::testing::sound_image;
 using qvn::testing::SimulatedTransport;
 
 namespace {
@@ -34,101 +36,6 @@ namespace {
 const qvn::Log quiet(qvn::LogLevel::error);
 
 constexpr std::uint8_t stream_endpoint = 0x84;
-constexpr std::string_view demodulator_firmware = "dvb-demod-si2168-b40-01.fw";
-
-/// The vendor protocol of the bridge: registers, I2C messages and a transport stream.
-class Em28178 final : public Peripheral {
-public:
-    std::atomic<bool> silent = false;
-    std::atomic<std::uint32_t> shortfall = 0;
-    std::atomic<bool> no_signal = false;
-
-    /// @param address A 7-bit I2C address.
-    /// @param chip The chip behind the bridge there, which must outlive the bridge.
-    void place(std::uint16_t address, Chip& chip) { _chips.emplace(address, &chip); }
-
-    std::optional<Answer> answer(const qvn_usb_request& request) override
-    {
-        if (request.type == QVN_USB_CONTROL) {
-            return control(request);
-        }
-        const bool enabled = (_registers[0x5F] & 0x01) != 0;
-        const auto now = std::chrono::steady_clock::now();
-        // A real bridge delivers at the rate of the multiplex; this keeps the test from spinning.
-        if (request.endpoint != stream_endpoint || !enabled || no_signal || now < _next_data) {
-            return std::nullopt;
-        }
-        _next_data = now + 200us;
-        if (request.type == QVN_USB_BULK) {
-            fill(std::span(request.buffer, request.length));
-            return Answer{QVN_USB_OK, request.length};
-        }
-        std::uint32_t total = 0;
-        for (std::uint32_t index = 0; index < request.packet_count; ++index) {
-            qvn_usb_iso_packet& packet = request.packets[index];
-            fill(std::span(request.buffer + packet.offset, packet.length));
-            packet.actual_length = packet.length;
-            packet.status = QVN_USB_OK;
-            total += packet.length;
-        }
-        return Answer{QVN_USB_OK, total};
-    }
-
-private:
-    std::optional<Answer> control(const qvn_usb_request& request)
-    {
-        if (silent) {
-            return std::nullopt;
-        }
-        const bool to_host = (request.setup[0] & 0x80) != 0;
-        const std::uint8_t vendor_request = request.setup[1];
-        const std::uint16_t index = static_cast<std::uint16_t>(request.setup[4] | (request.setup[5] << 8));
-        const std::span data(request.buffer, request.length);
-        if (vendor_request == 0) {
-            for (std::size_t offset = 0; offset < data.size(); ++offset) {
-                std::uint8_t& reg = _registers[(index + offset) & 0xFF];
-                if (to_host) {
-                    data[offset] = reg;
-                }
-                else {
-                    reg = data[offset];
-                }
-            }
-        }
-        else if (vendor_request == 2 || vendor_request == 3) {
-            const auto chip = _chips.find(static_cast<std::uint16_t>(index >> 1));
-            // Register 5 holds the outcome of the last I2C message; 0x10 is "not acknowledged".
-            _registers[0x05] = chip == _chips.end() ? 0x10 : 0x00;
-            if (to_host) {
-                std::ranges::fill(data, std::uint8_t{0});
-            }
-            if (chip != _chips.end() && !data.empty()) {
-                if (to_host) {
-                    ++chip->second->reads;
-                    chip->second->answer(data);
-                }
-                else {
-                    chip->second->receive(data);
-                }
-            }
-        }
-        else {
-            return Answer{QVN_USB_STALLED, 0};
-        }
-        return Answer{QVN_USB_OK, request.length - std::min(request.length, shortfall.load())};
-    }
-
-    static void fill(std::span<std::uint8_t> buffer)
-    {
-        for (std::size_t offset = 0; offset < buffer.size(); ++offset) {
-            buffer[offset] = offset % 188 == 0 ? 0x47 : static_cast<std::uint8_t>(offset);
-        }
-    }
-
-    std::array<std::uint8_t, 256> _registers{};
-    std::map<std::uint16_t, Chip*> _chips;
-    std::chrono::steady_clock::time_point _next_data{};
-};
 
 /// A bridge, its transport and the driver code over it.
 struct Rig {
@@ -265,51 +172,6 @@ void removed_while_streaming()
     qvn_harness_stop_stream(returned.harness);
 }
 
-/// A folder of firmware, removed with the case.
-class FirmwareFolder final {
-public:
-    FirmwareFolder() : _path(std::filesystem::temp_directory_path() / ("qvnusbdvb-firmware-" + std::to_string(::getpid())))
-    {
-        std::filesystem::create_directory(_path);
-    }
-    FirmwareFolder(const FirmwareFolder&) = delete;
-    FirmwareFolder& operator=(const FirmwareFolder&) = delete;
-    ~FirmwareFolder() { std::filesystem::remove_all(_path); }
-
-    [[nodiscard]] const std::filesystem::path& path() const { return _path; }
-
-    void write(std::span<const std::uint8_t> content) const
-    {
-        std::ofstream(_path / demodulator_firmware, std::ios::binary)
-            .write(reinterpret_cast<const char*>(content.data()), static_cast<std::streamsize>(content.size()));
-    }
-
-private:
-    std::filesystem::path _path;
-};
-
-/// An image in the 17 byte format si2168 recognises: a length, then that many command bytes.
-std::vector<std::uint8_t> sound_image()
-{
-    std::vector<std::uint8_t> image;
-    for (int chunk = 0; chunk < 40; ++chunk) {
-        image.push_back(16);
-        for (int byte = 0; byte < 16; ++byte) {
-            image.push_back(static_cast<std::uint8_t>(0x20 + chunk + byte));
-        }
-    }
-    return image;
-}
-
-std::uint32_t command_crc(std::span<const std::uint8_t> image)
-{
-    std::uint32_t crc = 0;
-    for (std::size_t offset = 0; offset < image.size(); offset += 17) {
-        crc = qvn::testing::crc32(image.subspan(offset + 1, 16), crc);
-    }
-    return crc;
-}
-
 /// Attaches and initialises the chips behind the bridge with a firmware folder in a given state.
 void initialise(const std::function<void(const FirmwareFolder&)>& prepare, std::string_view expected, bool boots,
                 bool give_folder = true)
@@ -317,7 +179,7 @@ void initialise(const std::function<void(const FirmwareFolder&)>& prepare, std::
     const FirmwareFolder folder;
     prepare(folder);
     qvn_kernel_start(give_folder ? folder.path().c_str() : nullptr);
-    qvn::testing::FirmwareCheckingDemodulator demodulator(command_crc(sound_image()));
+    qvn::testing::SimulatedDemodulator demodulator(command_crc(sound_image()));
     qvn::testing::ReadyChip tuner({});
     Rig rig;
     rig.bridge.place(qvn::testing::demodulator_address, demodulator);
